@@ -144,6 +144,35 @@ describe('create_bot — returns the synchronous botId (A1)', () => {
   });
 });
 
+describe('create_bot / adjust_bot_config — risk parameters use the strict BotRiskSchema', () => {
+  const createBotTool = botManagementTools.find((t) => t.name === 'create_bot')!;
+  const adjustBotConfigTool = botManagementTools.find((t) => t.name === 'adjust_bot_config')!;
+  const validConfig = {
+    symbol: 'BTC-USDC',
+    strategy: { type: 'momentum', decisionMode: 'mechanical' },
+    execution: { mode: 'paper' },
+  };
+  const unknownRiskKeys = { maxPositionSizeUsd: 100, stopLossBps: 50, takeProfitBps: 100 };
+
+  it('create_bot rejects risk keys the boundary does not accept', () => {
+    const parsed = createBotTool.parametersSchema.safeParse({ config: { ...validConfig, risk: unknownRiskKeys } });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it('adjust_bot_config rejects risk keys the boundary does not accept', () => {
+    const parsed = adjustBotConfigTool.parametersSchema.safeParse({ botId: 'bot-1', config: { risk: unknownRiskKeys } });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it('create_bot accepts a known risk key', () => {
+    const parsed = createBotTool.parametersSchema.safeParse({ config: { ...validConfig, risk: { maxOpenPositions: 2 } } });
+
+    expect(parsed.success).toBe(true);
+  });
+});
+
 describe('adjust_bot_config — mode-rank enforcement', () => {
   // ── Mode escalation rejections ─────────────────────────────────────────
 

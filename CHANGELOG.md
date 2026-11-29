@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Fixed
+- **`create_bot` and `adjust_bot_config` advertise only the risk keys the boundary accepts.** The published `config.risk` schema was hand-written with `.passthrough()` and listed `takeProfitPct` and `maxLeverage`, which `BotRiskSchema` rejects, so agents sent invented keys and every bot creation was rejected as `internal.non_retryable`. Both entries are now generated from `BotRiskSchema`. Runtime validation is unchanged. See `docs/bug-reports/2026/11/29/001-create-bot-advertised-risk-keys-rejected-by-boundary.md`.
 
 ## 0.2.3-2026.11.22
 ### Changed

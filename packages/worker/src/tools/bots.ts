@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { and, asc, desc, eq, gte, inArray, lte, or, sql, sum } from 'drizzle-orm';
 import type { AgentTool, ManageBotResult, ToolBotRecord, ToolResult, TradingToolContext } from '@traderton/domain';
-import { AGENT_MESSAGE_TYPES, BotConfigSchema, checkModeEscalation, deriveStrategyPreset, extractStrategyFromConfig, validateExecutionCapability } from '@traderton/domain';
+import { AGENT_MESSAGE_TYPES, BotConfigSchema, BotRiskSchema, checkModeEscalation, deriveStrategyPreset, extractStrategyFromConfig, validateExecutionCapability } from '@traderton/domain';
 import type { Database } from '@traderton/db';
 import { fills, journalEvents, positions, bots, venueAccounts, FillRepository, PositionRepository, PgJournal, ReconciliationEventRepository, DecisionRepository, DecisionFailureRepository, ConsumerNotificationRepository } from '@traderton/db';
 import { convertZodToJsonSchema } from './registry.js';
@@ -36,7 +36,7 @@ const BotConfigInputSchema = z.object({
     // coerce: LLMs may send numbers as strings
     slippageBps: z.coerce.number().optional(),
   }).optional(),
-  risk: z.record(z.unknown()).optional(),
+  risk: BotRiskSchema.optional(),
   // Explicit swap asset identifiers — REQUIRED by the engine's BotConfigSchema
   // for swap venues (venueType 'swap'), which rejects a config without them.
   // Mirrors the domain BotConfigSchema.swapAssets shape (packages/domain config
@@ -82,7 +82,7 @@ const createBotTool: AgentTool<TradingToolContext> = {
   // LLM's tool spec, though the full schema still validates it on the wire.
   parameters: convertZodToJsonSchema(CreateBotParamsSchema.omit({ executionMode: true })),
   category: 'execute-trade',
-  promptGuidance: 'dryRun=true previews the bot config without creating it. Use find_instrument to look up the correct config.symbol (use the symbol field from the result). get_schema("create_bot.config.strategy") and get_schema("create_bot.config.execution") show available strategy and execution options.',
+  promptGuidance: 'dryRun=true previews the bot config without creating it. Use find_instrument to look up the correct config.symbol (use the symbol field from the result). get_schema("create_bot.config.strategy"), get_schema("create_bot.config.execution") and get_schema("create_bot.config.risk") show the available strategy, execution and risk options.',
   async execute(params: unknown, ctx: TradingToolContext): Promise<ToolResult> {
     const { venueAccountId, config, rationale, autostart, dryRun } = params as z.infer<typeof CreateBotParamsSchema>;
 
@@ -922,7 +922,7 @@ const AdjustBotConfigParamsSchema = z.object({
       // coerce: LLMs may send numbers as strings
       slippageBps: z.coerce.number().optional(),
     }).optional(),
-    risk: z.record(z.unknown()).optional(),
+    risk: BotRiskSchema.optional(),
     symbol: z.string().optional(),
   }).describe('Partial config object to merge with existing bot config'),
 });
