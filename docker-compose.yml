@@ -23,7 +23,8 @@ services:
       POSTGRES_PASSWORD: traderton
       POSTGRES_DB: traderton
     ports:
-      - "5432:5432"
+      # Host side is configurable (POSTGRES_HOST_PORT, default 5432) for machines where 5432 is taken. The container side stays 5432.
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U traderton -d traderton"]
       interval: 2s
@@ -33,7 +34,8 @@ services:
   redis:
     image: redis:7
     ports:
-      - "6379:6379"
+      # Host side is configurable (REDIS_HOST_PORT, default 6379) for machines where 6379 is taken. The container side stays 6379.
+      - "${REDIS_HOST_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s

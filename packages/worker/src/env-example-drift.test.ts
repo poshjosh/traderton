@@ -42,6 +42,10 @@ const PACKAGES_DIR = resolve(REPO_ROOT, 'packages');
 const IGNORED_ENV_VARS = new Set<string>([
   // Dynamic loop variable in applyEnvOverrides (`process.env[envVar]`), not a literal.
   'envVar',
+  // Read by docker compose only (host side of the Postgres port mapping in docker-compose.yml), never by app code.
+  'POSTGRES_HOST_PORT',
+  // Read by docker compose only (host side of the Redis port mapping in docker-compose.yml), never by app code.
+  'REDIS_HOST_PORT',
   // Only read inside _deferred-authoring (not a live boundary/worker path yet).
   'DATASETS_DIR',
   // Venue-launch validators (scripts/ts/validate-*-launch.ts): operator-run
