@@ -1,6 +1,6 @@
 [Unit]
-Description=Alert on stale Traderton staging backups
+Description=Alert on stale Traderton @ENV@ backups
 [Service]
 Type=oneshot
-WorkingDirectory=/opt/traderton/staging
-ExecStart=/opt/traderton/staging/backup-health.sh
+WorkingDirectory=/opt/traderton/@ENV@
+ExecStart=/bin/bash /opt/traderton/@ENV@/backup-health.sh

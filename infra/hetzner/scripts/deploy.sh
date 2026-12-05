@@ -11,8 +11,9 @@
 #   infra/hetzner/scripts/deploy.sh --env staging
 #
 # The VM public IP is resolved from `terraform output public_ip` (the
-# <env> workspace). `.env.<env>` and `.env.backup` are copied from --env-file /
-# their default paths; the directory of runtime files is copied from
+# <env> workspace). `.env.<env>` and the backup env file are copied from --env-file /
+# their default paths (local `.env.backup.<env>` is uploaded as `.env.backup`;
+# plain local `.env.backup` is a deprecated fallback); the directory of runtime files is copied from
 # infra/hetzner/, excluding anything with secrets or Terraform state.
 set -euo pipefail
 
@@ -26,7 +27,6 @@ source "${SCRIPT_DIR}/_ssh_opts.sh"
 trap 'echo "==> Deploy FAILED (exit $? at line $LINENO) — ${TRADERTON_ENV} may be in a partial state; re-run after fixing" >&2' ERR
 
 BACKEND_ENV_FILE="${BACKEND_ENV_FILE:-${PWD}/.env.terraform}"
-BACKUP_ENV_FILE="${PWD}/.env.backup"
 RELEASE_SHA=""
 ENV_FILE_OVERRIDE=""
 
@@ -57,6 +57,13 @@ done
 # ENV_FILE depends on TRADERTON_ENV, which --env (above) or _ssh_opts.sh's
 # default may set — resolve it only now that argument parsing is complete.
 ENV_FILE="${ENV_FILE_OVERRIDE:-${PWD}/.env.${TRADERTON_ENV}}"
+# Prefer the per-env backup file: a single shared .env.backup can silently point
+# one env's backups at the other env's restic repository.
+BACKUP_ENV_FILE="${PWD}/.env.backup.${TRADERTON_ENV}"
+if [[ ! -f "$BACKUP_ENV_FILE" && -f "${PWD}/.env.backup" ]]; then
+  echo "WARNING: ${BACKUP_ENV_FILE} not found; falling back to the shared .env.backup. Make sure its RESTIC_REPOSITORY is the ${TRADERTON_ENV} repo, and rename it to .env.backup.${TRADERTON_ENV}." >&2
+  BACKUP_ENV_FILE="${PWD}/.env.backup"
+fi
 
 # When no explicit --release-sha is given, resolve the pushed HEAD and wait for
 # the matching GitHub "Build and Push" run to complete, then use its SHA. This
@@ -86,12 +93,13 @@ IP=$(terraform_output -raw public_ip)
 # never a blanket copy, so secrets and Terraform state are never uploaded.
 RUNTIME_FILES=(
   "Caddyfile.${TRADERTON_ENV}" compose.yaml deploy-on-host.sh
-  mount-data.sh backup.sh backup-job.sh backup-alert.sh backup-health.sh check-backup-success.sh
+  mount-data.sh backup-env.sh backup.sh backup-job.sh backup-alert.sh backup-health.sh check-backup-success.sh
   docker-data.conf
   traderton-data.service traderton-backup.service traderton-backup-alert.service
   traderton-backup.timer traderton-backup-health.service traderton-backup-health.timer
 )
 [[ -f "$ENV_FILE" ]] || { echo "ERROR: $ENV_FILE not found (create from .env.environment.example)" >&2; exit 1; }
+[[ -f "$BACKUP_ENV_FILE" ]] || { echo "ERROR: backup env file not found (create .env.backup.${TRADERTON_ENV} from .env.backup.environment.example)" >&2; exit 1; }
 
 scp_args=(${SSH_OPTS})
 REMOTE="root@${IP}:/opt/traderton/${TRADERTON_ENV}/"
@@ -100,14 +108,12 @@ scp "${scp_args[@]}" "${RUNTIME_FILES[@]/#/$PWD/}" "${REMOTE}"
 
 echo "==> Uploading .env.${TRADERTON_ENV} (mode 600) to root@${IP}:/opt/traderton/${TRADERTON_ENV}/.env.${TRADERTON_ENV}"
 scp "${scp_args[@]}" "$ENV_FILE" "root@${IP}:/opt/traderton/${TRADERTON_ENV}/.env.${TRADERTON_ENV}"
-if [[ -f "$BACKUP_ENV_FILE" ]]; then
-  echo "==> Uploading .env.backup"
-  scp "${scp_args[@]}" "$BACKUP_ENV_FILE" "root@${IP}:/opt/traderton/${TRADERTON_ENV}/.env.backup"
-fi
+echo "==> Uploading $(basename "$BACKUP_ENV_FILE") as .env.backup (mode 600)"
+scp "${scp_args[@]}" "$BACKUP_ENV_FILE" "root@${IP}:/opt/traderton/${TRADERTON_ENV}/.env.backup"
 
 echo "==> Running on-host deploy (--confirm-${TRADERTON_ENV} ${RELEASE_SHA})"
 ssh "${scp_args[@]}" "root@${IP}" \
-  "cd /opt/traderton/${TRADERTON_ENV} && chmod 600 .env.${TRADERTON_ENV} && ./deploy-on-host.sh --confirm-${TRADERTON_ENV} ${RELEASE_SHA}"
+  "cd /opt/traderton/${TRADERTON_ENV} && chmod 600 .env.${TRADERTON_ENV} .env.backup && ./deploy-on-host.sh --confirm-${TRADERTON_ENV} ${RELEASE_SHA}"
 
 # Reached only when the SSH on-host deploy exited 0 (set -e aborts otherwise).
 trap - ERR

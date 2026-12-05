@@ -1,6 +1,6 @@
 [Unit]
-Description=Alert on failed Traderton staging backup
+Description=Alert on failed Traderton @ENV@ backup
 [Service]
 Type=oneshot
-WorkingDirectory=/opt/traderton/staging
-ExecStart=/bin/bash /opt/traderton/staging/backup-alert.sh failed
+WorkingDirectory=/opt/traderton/@ENV@
+ExecStart=/bin/bash /opt/traderton/@ENV@/backup-alert.sh failed

@@ -27,6 +27,21 @@ for key in POSTGRES_PASSWORD REDIS_URL BOUNDARY_CONSUMER_ID BOUNDARY_KEY_ID BOUN
   grep -Eq "^${key}=.+" ".env.${env}" || { echo "Missing $key in .env.${env}" >&2; exit 1; }
 done
 
+# Backups are part of every deploy: refuse to install and enable timers that
+# cannot work. .env.backup must be root-owned mode 600 and must not point at
+# the other environment's restic repository (one repo prefix per env).
+[[ -f .env.backup && $(stat -c %a .env.backup) == 600 && $(stat -c %u .env.backup) == 0 ]] || { echo "Provide root-owned .env.backup (mode 600) for the ${env} backups; upload it with scripts/deploy.sh (local .env.backup.${env})" >&2; exit 1; }
+restic_repository=$(sed -n 's/^RESTIC_REPOSITORY=//p' .env.backup | tail -n1)
+[[ -n "$restic_repository" ]] || { echo 'Missing RESTIC_REPOSITORY in .env.backup' >&2; exit 1; }
+case "$env" in
+  production) other_env=staging;;
+  *) other_env=production;;
+esac
+if [[ "${restic_repository,,}" == *"$other_env"* ]]; then
+  echo "RESTIC_REPOSITORY in .env.backup references '${other_env}' but this is the ${env} VM; use one restic repository prefix per environment" >&2
+  exit 1
+fi
+unset restic_repository other_env
 # Materialize the fixed-name files compose.yaml expects (./.env, ./Caddyfile)
 # from the uploaded per-env files. A copy, not a symlink, so the materialized
 # files survive even if the source is later removed. chmod 600 is applied to
@@ -59,11 +74,17 @@ unset encryption_key
 for port in 80 443; do
   ufw status | grep -Eq "${port}/tcp[[:space:]]+ALLOW" || { echo "UFW ${port}/tcp allow is absent" >&2; exit 1; }
 done
-./mount-data.sh
+bash ./mount-data.sh
 for port in 80 443; do
   ufw status | grep -Eq "${port}/tcp[[:space:]]+ALLOW" || { echo "UFW ${port}/tcp allow is absent" >&2; exit 1; }
 done
-install -m 0644 traderton-data.service /etc/systemd/system/
+# Unit files are templates (@ENV@ placeholder); render them for this env so
+# the installed paths always match /opt/traderton/<env>.
+render_unit() {
+  sed "s/@ENV@/${env}/g" "$1" > "/etc/systemd/system/$1"
+  chmod 0644 "/etc/systemd/system/$1"
+}
+render_unit traderton-data.service
 install -d -m 0755 /etc/systemd/system/docker.service.d
 install -m 0644 docker-data.conf /etc/systemd/system/docker.service.d/traderton-data.conf
 systemctl daemon-reload
@@ -106,7 +127,11 @@ fi
 # boundary is healthy. Caddy depends_on both boundary + site being healthy.
 docker compose --env-file .env up -d site
 docker compose --env-file .env up -d caddy
-install -m 0644 traderton-backup.service traderton-backup-alert.service traderton-backup.timer traderton-backup-health.service traderton-backup-health.timer /etc/systemd/system/
+# Units run scripts via /bin/bash, so the exec bit does not matter; set it anyway.
+chmod 0755 mount-data.sh backup.sh backup-job.sh backup-alert.sh backup-health.sh check-backup-success.sh
+for unit in traderton-backup.service traderton-backup-alert.service traderton-backup.timer traderton-backup-health.service traderton-backup-health.timer; do
+  render_unit "$unit"
+done
 systemctl daemon-reload
 systemctl enable --now traderton-backup.timer
 systemctl enable --now traderton-backup-health.timer

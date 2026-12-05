@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -23,6 +24,25 @@ class FirewallProxyTests(unittest.TestCase):
         path = self.commands / name
         path.write_text("#!/usr/bin/env bash\n" + body)
         path.chmod(0o700)
+
+    def install_deploy_script(self, backup_repository="s3:https://backup.test/traderton/staging"):
+        """Write a copy of deploy-on-host.sh whose host paths point into the temp dir."""
+        etc = self.directory / "etc"
+        etc.mkdir(exist_ok=True)
+        (etc / "host-marker").touch()
+        systemd = self.directory / "systemd"
+        systemd.mkdir(exist_ok=True)
+        deploy = (ROOT / "deploy-on-host.sh").read_text().replace(
+            "/etc/traderton-${env}/", f"{etc}/").replace(
+            "/etc/systemd/system", str(systemd))
+        (self.directory / "deploy.sh").write_text(deploy)
+        (self.directory / ".env.backup").write_text(f"RESTIC_REPOSITORY={backup_repository}\n")
+        (self.directory / "Caddyfile.staging").write_text("")
+        for name in ("traderton-data.service", "traderton-backup.service", "traderton-backup-alert.service",
+                     "traderton-backup.timer", "traderton-backup-health.service", "traderton-backup-health.timer"):
+            shutil.copy(ROOT / name, self.directory / name)
+        for name in ("backup.sh", "backup-job.sh", "backup-alert.sh", "backup-health.sh", "check-backup-success.sh"):
+            (self.directory / name).touch()
 
     def test_cloud_init_uses_ufw_matching_herobids_convention(self):
         self.assertIn("ufw default deny incoming", TEMPLATE)
@@ -66,9 +86,7 @@ class FirewallProxyTests(unittest.TestCase):
             "BOUNDARY_KEY_ID=fixture\nBOUNDARY_SIGNING_SECRET=fixture\n"
             f"CREDENTIAL_ENCRYPTION_KEY={'e' * 64}\n"
             "GHCR_USERNAME=fixture\nGHCR_TOKEN=fixture\n")
-        deploy = (ROOT / "deploy-on-host.sh").read_text().replace(
-            "/etc/traderton-staging/host-marker", str(marker))
-        (self.directory / "deploy.sh").write_text(deploy)
+        self.install_deploy_script()
         for command, body in {
             "hostname": "echo traderton-staging\n",
             "id": "echo 0\n",
@@ -97,11 +115,7 @@ class FirewallProxyTests(unittest.TestCase):
             "BOUNDARY_KEY_ID=fixture\nBOUNDARY_SIGNING_SECRET=fixture\n"
             f"CREDENTIAL_ENCRYPTION_KEY={'e' * 64}\n"
             "GHCR_USERNAME=fixture\nGHCR_TOKEN=fixture\n")
-        deploy = (ROOT / "deploy-on-host.sh").read_text().replace(
-            "/etc/traderton-staging/host-marker", str(marker)).replace(
-            "/etc/traderton-staging/release-sha", str(self.directory / "release-sha")).replace(
-            "/etc/traderton-staging/image-digest", str(self.directory / "image-digest"))
-        (self.directory / "deploy.sh").write_text(deploy)
+        self.install_deploy_script()
         self.mock("docker", "for a in \"$@\"; do [[ \"$a\" == exec ]] && exit 1; done\nexit 0\n")
         for command, body in {
             "hostname": "echo traderton-staging\n",
@@ -117,8 +131,8 @@ class FirewallProxyTests(unittest.TestCase):
                                 cwd=self.directory, env=self.environment, capture_output=True, text=True,
                                 check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((self.directory / "release-sha").read_text().strip(), "failed")
-        self.assertEqual((self.directory / "image-digest").read_text().strip(), "failed")
+        self.assertEqual((self.directory / "etc" / "release-sha").read_text().strip(), "failed")
+        self.assertEqual((self.directory / "etc" / "image-digest").read_text().strip(), "failed")
         # A failed deploy must say so explicitly, never exit silently.
         self.assertIn("Boundary did not become ready", result.stderr)
         self.assertNotIn("on-host deploy complete", result.stdout)
@@ -136,11 +150,7 @@ class FirewallProxyTests(unittest.TestCase):
             "BOUNDARY_KEY_ID=fixture\nBOUNDARY_SIGNING_SECRET=fixture\n"
             f"CREDENTIAL_ENCRYPTION_KEY={'e' * 64}\n"
             "GHCR_USERNAME=fixture\nGHCR_TOKEN=fixture\n")
-        deploy = (ROOT / "deploy-on-host.sh").read_text().replace(
-            "/etc/traderton-staging/host-marker", str(marker)).replace(
-            "/etc/traderton-staging/release-sha", str(self.directory / "release-sha")).replace(
-            "/etc/traderton-staging/image-digest", str(self.directory / "image-digest"))
-        (self.directory / "deploy.sh").write_text(deploy)
+        self.install_deploy_script()
         # docker exits 0 for everything, including the readiness `exec`, so the
         # boundary is observed ready on the first attempt.
         self.mock("docker", "exit 0\n")
@@ -159,7 +169,7 @@ class FirewallProxyTests(unittest.TestCase):
                                 check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("on-host deploy complete", result.stdout)
-        self.assertEqual((self.directory / "release-sha").read_text().strip(), sha)
+        self.assertEqual((self.directory / "etc" / "release-sha").read_text().strip(), sha)
 
 
 if __name__ == "__main__":

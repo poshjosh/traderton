@@ -1,5 +1,5 @@
 [Unit]
-Description=Check Traderton staging backup freshness
+Description=Check Traderton @ENV@ backup freshness
 [Timer]
 OnCalendar=hourly
 Persistent=true

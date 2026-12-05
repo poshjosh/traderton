@@ -17,7 +17,7 @@ for attempt in {1..60}; do
   device=""
   sleep 2
 done
-[[ -n "$device" && -b "$device" ]] || { echo 'Staging data volume is not attached' >&2; exit 1; }
+[[ -n "$device" && -b "$device" ]] || { echo 'Traderton data volume is not attached' >&2; exit 1; }
 
 # Format the volume on first use (Hetzner does not format it; automount=false).
 if [[ "$(blkid -s TYPE -o value "$device")" != "ext4" ]]; then

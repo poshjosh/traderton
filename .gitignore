@@ -18,6 +18,7 @@ build/
 !.env.ops.environment.example
 !infra/hetzner/.env.environment.example
 !infra/hetzner/.env.backup.example
+!infra/hetzner/.env.backup.environment.example
 !infra/hetzner/.env.terraform.example
 !infra/hetzner/*.tfvars.example
 

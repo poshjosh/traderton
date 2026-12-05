@@ -35,7 +35,7 @@ its own `.env.<env>` runtime secrets file.
 
 - **Create the runtime secrets file.** Copy `infra/hetzner/.env.environment.example` → `.env.<env>` (e.g. `.env.production`) and fill in the runtime secrets. There is no `.env.<env>.example`; `.env.environment.example` is the single committed template for every environment. It carries `POSTGRES_PASSWORD`, `REDIS_URL`, `BOUNDARY_CONSUMER_ID`, `BOUNDARY_KEY_ID`, `BOUNDARY_SIGNING_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, `NODE_ENV`, and `GHCR_USERNAME`/`GHCR_TOKEN`. Set `NODE_ENV=<env>` (the template defaults to `staging`). `scripts/deploy.sh` uploads this file to the VM as `.env.<env>` (mode 600).
 
-- **(For deploy, Phase 5) create the backup env file.** Copy `.env.backup.example` → `.env.backup` and fill in restic/alert values. `scripts/deploy.sh` uploads it if present.
+- **(For deploy, Phase 5) create the backup env file.** Copy `.env.backup.environment.example` → `.env.backup.<env>` and fill in restic/alert values. Use one restic repository prefix per env (e.g. `.../traderton/<env>`) and run `restic init` once per repo ([`restore-backup.md`](./restore-backup.md)). `scripts/deploy.sh` uploads it as `.env.backup` (a plain local `.env.backup` is only a warned fallback), and the on-host deploy hard-fails without a root-owned mode-600 `.env.backup`, or if it names the other env's repo. Hosts have no sendmail; without one, alerts only reach syslog.
 
 ## Phase 2 - Generate deploy key and use in tfvars
 
@@ -197,7 +197,7 @@ bash scripts/deploy.sh --env <env>
 ```
 
 It resolves the VM IP via `terraform_output -raw public_ip` (env's own data dir, read-only), copies the runtime
-files + `.env.<env>` (mode 600) + `.env.backup` to `/opt/traderton/<env>` over
+files + `.env.<env>` (mode 600) + `.env.backup` (from `.env.backup.<env>`) to `/opt/traderton/<env>` over
 SSH, then runs the on-VM `./deploy-on-host.sh --confirm-<env> <sha>`.
 
 - **Verify Traderton is up.** Once DNS resolves and Caddy has issued TLS, using

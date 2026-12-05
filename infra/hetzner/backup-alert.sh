@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# backup-alert.sh — send a Traderton staging backup alert via email (SMTP),
+# backup-alert.sh — send a Traderton backup alert via email (SMTP),
 # mirroring herobids infra/hetzner/scripts/alert-common.sh + send-alert.sh.
 #
 # The same conventions as Herobids are reused: SMTP relay via a local sendmail
@@ -14,6 +14,11 @@ if [[ $# != 1 || ( "$1" != failed && "$1" != stale ) ]]; then
   exit 2
 fi
 kind=$1
+source ./backup-env.sh
+if ! resolve_traderton_env; then
+  logger -p daemon.err -t traderton-backup "Backup ${kind} alert: cannot resolve Traderton environment from host marker"
+  exit 1
+fi
 
 # Read optional notification config from the backup env file if present and
 # root-owned (mode 600); the SMTP_* and ALERT_* keys are the same operator
@@ -21,7 +26,7 @@ kind=$1
 # alert still degrades to logger.
 if [[ -f .env.backup ]]; then
   if [[ $(stat -c %a .env.backup) != 600 || $(stat -c %u .env.backup) != 0 ]]; then
-    logger -p daemon.err -t traderton-backup 'Staging backup alert: env.backup not root-owned mode 600'
+    logger -p daemon.err -t traderton-backup "Traderton ${TRADERTON_ENV} backup alert: .env.backup not root-owned mode 600"
     exit 1
   fi
   set -a
@@ -30,13 +35,13 @@ if [[ -f .env.backup ]]; then
   set +a
 fi
 
-ALERT_FROM="${ALERT_FROM:-traderton-staging@localhost}"
+ALERT_FROM="${ALERT_FROM:-traderton-${TRADERTON_ENV}@localhost}"
 ALERT_TO="${ALERT_TO:-}"
-subject="Traderton staging backup ${kind}"
-body="Traderton staging backup ${kind}. Host: $(hostname -s). Time: $(date -u +"%Y-%m-%dT%H:%M:%SZ")."
+subject="Traderton ${TRADERTON_ENV} backup ${kind}"
+body="Traderton ${TRADERTON_ENV} backup ${kind}. Host: $(hostname -s). Time: $(date -u +"%Y-%m-%dT%H:%M:%SZ")."
 
 if [[ -z "${ALERT_TO:-}" ]]; then
-  logger -p daemon.err -t traderton-backup "Staging backup ${kind}: ALERT_TO not configured"
+  logger -p daemon.err -t traderton-backup "Traderton ${TRADERTON_ENV} backup ${kind}: ALERT_TO not configured"
   exit 1
 fi
 
@@ -52,7 +57,7 @@ EOF
   then
     exit 0
   fi
-  logger -p daemon.err -t traderton-backup "Staging backup ${kind}: sendmail delivery failed"
+  logger -p daemon.err -t traderton-backup "Traderton ${TRADERTON_ENV} backup ${kind}: sendmail delivery failed"
 fi
 
 if command -v mail &>/dev/null; then
@@ -62,5 +67,5 @@ if command -v mailx &>/dev/null; then
   if mailx -s "${subject}" "${ALERT_TO}" <<< "${body}"; then exit 0; fi
 fi
 
-logger -p daemon.err -t traderton-backup "Staging backup ${kind}: no sendmail/mail available"
+logger -p daemon.err -t traderton-backup "Traderton ${TRADERTON_ENV} backup ${kind}: no sendmail/mail available"
 exit 1

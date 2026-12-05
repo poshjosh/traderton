@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily Traderton staging backup
+Description=Daily Traderton @ENV@ backup
 [Timer]
 OnCalendar=*-*-* 03:15:00 UTC
 Persistent=true

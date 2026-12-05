@@ -1,9 +1,9 @@
 [Unit]
-Description=Off-host Traderton staging database backup
+Description=Off-host Traderton @ENV@ database backup
 Requires=docker.service traderton-data.service
 After=docker.service traderton-data.service
 OnFailure=traderton-backup-alert.service
 [Service]
 Type=oneshot
-WorkingDirectory=/opt/traderton/staging
-ExecStart=/opt/traderton/staging/backup.sh
+WorkingDirectory=/opt/traderton/@ENV@
+ExecStart=/bin/bash /opt/traderton/@ENV@/backup.sh

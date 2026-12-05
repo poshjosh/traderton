@@ -36,6 +36,65 @@ if grep -Eq 'BACKUP_ALERT_WEBHOOK_URL|curl[[:space:]]+.*hook|Content-Type: appli
   exit 1
 fi
 grep -Fq 'ALERT_TO' .env.backup.example
+grep -Fq 'RESTIC_REPOSITORY' .env.backup.environment.example
+# Backup scripts and unit templates are env-agnostic: the env comes from the host
+# marker (backup-env.sh) or the @ENV@ placeholder, never from a hard-coded name.
+backup_templates=(traderton-data.service traderton-backup.service traderton-backup-alert.service traderton-backup-health.service traderton-backup.timer traderton-backup-health.timer)
+backup_scripts=(backup-env.sh backup.sh backup-job.sh backup-alert.sh backup-health.sh check-backup-success.sh mount-data.sh)
+if grep -Eni 'traderton-staging|/opt/traderton/staging|\.env\.staging|Not a staging host' "${backup_scripts[@]}" "${backup_templates[@]}"; then
+  echo 'Backup scripts and unit templates must not hard-code staging' >&2
+  exit 1
+fi
+for template in "${backup_templates[@]}"; do
+  grep -Fq '@ENV@' "$template" || { echo "$template is missing the @ENV@ placeholder" >&2; exit 1; }
+done
+grep -Fq 'sed "s/@ENV@/${env}/g"' deploy-on-host.sh
+grep -Fq 'render_unit traderton-data.service' deploy-on-host.sh
+if grep -Eq 'install -m 0644 traderton-' deploy-on-host.sh; then
+  echo 'Unit templates must be rendered with sed, not installed raw' >&2
+  exit 1
+fi
+render_dir=$(mktemp -d)
+trap 'rm -rf "$render_dir"' EXIT
+for render_env in staging production; do
+  for template in "${backup_templates[@]}"; do
+    sed "s/@ENV@/${render_env}/g" "$template" > "${render_dir}/${render_env}-${template}"
+    if grep -Fq '@ENV@' "${render_dir}/${render_env}-${template}"; then
+      echo "@ENV@ left in rendered ${template} (${render_env})" >&2
+      exit 1
+    fi
+    while IFS= read -r exec_line; do
+      read -r -a exec_words <<< "${exec_line#ExecStart=}"
+      [[ "${exec_words[0]}" == /bin/bash && "${exec_words[1]}" == "/opt/traderton/${render_env}/"* ]] || {
+        echo "ExecStart in ${template} (${render_env}) must be '/bin/bash /opt/traderton/${render_env}/<script>': ${exec_line}" >&2
+        exit 1
+      }
+      [[ -f "${exec_words[1]##*/}" ]] || { echo "ExecStart target ${exec_words[1]} has no file in the repo" >&2; exit 1; }
+    done < <(grep '^ExecStart=' "${render_dir}/${render_env}-${template}" || true)
+  done
+  grep -Fq "WorkingDirectory=/opt/traderton/${render_env}" "${render_dir}/${render_env}-traderton-backup.service"
+done
+grep -Eq '^Requires=.*traderton-data\.service' "${render_dir}/production-traderton-backup.service"
+# deploy-on-host.sh must refuse to run without a usable .env.backup (fixture host, no network).
+guard_dir=$(mktemp -d)
+trap 'rm -rf "$render_dir" "$guard_dir"' EXIT
+mkdir "${guard_dir}/bin" "${guard_dir}/etc"
+touch "${guard_dir}/etc/host-marker"
+printf '#!/usr/bin/env bash\necho traderton-production\n' > "${guard_dir}/bin/hostname"
+printf '#!/usr/bin/env bash\necho 0\n' > "${guard_dir}/bin/id"
+printf '#!/usr/bin/env bash\nif [[ "$2" == %%a ]]; then echo 600; else echo 0; fi\n' > "${guard_dir}/bin/stat"
+chmod +x "${guard_dir}"/bin/*
+sed "s#/etc/traderton-\${env}/host-marker#${guard_dir}/etc/host-marker#" deploy-on-host.sh > "${guard_dir}/deploy-on-host.sh"
+{
+  for key in POSTGRES_PASSWORD REDIS_URL BOUNDARY_CONSUMER_ID BOUNDARY_KEY_ID BOUNDARY_SIGNING_SECRET GHCR_USERNAME GHCR_TOKEN; do echo "${key}=x"; done
+  echo "CREDENTIAL_ENCRYPTION_KEY=$(printf 'e%.0s' {1..64})"
+} > "${guard_dir}/.env.production"
+if deploy_output=$(cd "$guard_dir" && PATH="${guard_dir}/bin:$PATH" bash deploy-on-host.sh --confirm-production 0123456789012345678901234567890123456789 2>&1); then
+  echo 'Deploy accepted a host without .env.backup' >&2
+  exit 1
+fi
+grep -Fq 'Provide root-owned .env.backup' <<< "$deploy_output" || { echo "Deploy did not fail on the missing .env.backup: ${deploy_output}" >&2; exit 1; }
+
 grep -Fq 'ALERT_SMTP_HOST' .env.backup.example
 # Local deploy helper must copy an explicit runtime list over SSH, never secrets or state.
 [[ -f scripts/deploy.sh ]] || { echo 'scripts/deploy.sh missing' >&2; exit 1; }
@@ -56,7 +115,7 @@ if awk '/RUNTIME_FILES=\(/{f=1} f{print} f&&/\)/{exit}' scripts/deploy.sh | grep
   echo 'Deploy helper must not upload Terraform state, tfvars, or real env files' >&2
   exit 1
 fi
-for script in deploy-on-host.sh scripts/deploy.sh scripts/_ssh_opts.sh backup.sh backup-job.sh backup-alert.sh backup-health.sh check-backup-success.sh plan-apply.sh mount-data.sh cloud-init.sh.tftpl tests/terraform-env-isolation.sh; do
+for script in deploy-on-host.sh scripts/deploy.sh scripts/_ssh_opts.sh backup-env.sh backup.sh backup-job.sh backup-alert.sh backup-health.sh check-backup-success.sh plan-apply.sh mount-data.sh cloud-init.sh.tftpl tests/terraform-env-isolation.sh; do
   bash -n "$script"
 done
 
