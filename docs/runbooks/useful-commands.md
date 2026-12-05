@@ -3,6 +3,17 @@
 - staging ip = 2.28.19.89
 - production ip = 2.31.19.195
 
+Outputs:
+
+api_url = "https://api.traderton.com"
+backup_access_key_id = <redacted>
+backup_aws_region = "us-east-1"
+backup_s3_uri = "s3://traderton-production-backups/traderton/production"
+backup_secret_access_key = <sensitive>
+data_volume_id = "107068215"
+public_ip = "2.31.19.195"
+site_url = "https://traderton.com"
+
 ## Integration tests
 
 ### staging
