@@ -14,6 +14,10 @@ if [[ $# != 1 || ( "$1" != failed && "$1" != stale ) ]]; then
   exit 2
 fi
 kind=$1
+if [[ ! -f ./backup-env.sh ]]; then
+  logger -p daemon.err -t traderton-backup "Backup ${kind} alert: backup-env.sh is missing; cannot resolve Traderton environment"
+  exit 1
+fi
 source ./backup-env.sh
 if ! resolve_traderton_env; then
   logger -p daemon.err -t traderton-backup "Backup ${kind} alert: cannot resolve Traderton environment from host marker"

@@ -38,6 +38,8 @@ class FirewallProxyTests(unittest.TestCase):
         (self.directory / "deploy.sh").write_text(deploy)
         (self.directory / ".env.backup").write_text(f"RESTIC_REPOSITORY={backup_repository}\n")
         (self.directory / "Caddyfile.staging").write_text("")
+        # Only the sourced helper functions are used here, not host resolution.
+        shutil.copy(ROOT / "backup-env.sh", self.directory / "backup-env.sh")
         for name in ("traderton-data.service", "traderton-backup.service", "traderton-backup-alert.service",
                      "traderton-backup.timer", "traderton-backup-health.service", "traderton-backup-health.timer"):
             shutil.copy(ROOT / name, self.directory / name)
@@ -171,6 +173,73 @@ class FirewallProxyTests(unittest.TestCase):
         self.assertIn("on-host deploy complete", result.stdout)
         self.assertEqual((self.directory / "etc" / "release-sha").read_text().strip(), sha)
 
+
+    def prepare_render_deploy(self):
+        """Full deploy fixture with the REAL install/mktemp (only systemd/docker are mocked)."""
+        (self.directory / "host-marker").touch()
+        mount = self.directory / "mount-data.sh"
+        mount.write_text("#!/bin/bash\nexit 0\n")
+        (self.directory / ".env.staging").write_text(
+            "POSTGRES_PASSWORD=fixture\nREDIS_URL=redis://fixture\nBOUNDARY_CONSUMER_ID=fixture\n"
+            "BOUNDARY_KEY_ID=fixture\nBOUNDARY_SIGNING_SECRET=fixture\n"
+            f"CREDENTIAL_ENCRYPTION_KEY={'e' * 64}\nGHCR_USERNAME=fixture\nGHCR_TOKEN=fixture\n")
+        self.install_deploy_script()
+        shutil.copy(ROOT / "docker-data.conf", self.directory / "docker-data.conf")
+        self.mock("docker", "exit 0\n")
+        for command, body in {
+            "hostname": "echo traderton-staging\n", "id": "echo 0\n",
+            "stat": "if [[ \"$2\" == %a ]]; then echo 600; else echo 0; fi\n",
+            "ufw": "printf '80/tcp\\tALLOW\\n443/tcp\\tALLOW\\n'\n",
+            "systemctl": "exit 0\n", "sleep": "exit 0\n",
+        }.items():
+            self.mock(command, body)
+
+    def run_render_deploy(self):
+        return subprocess.run(["bash", str(self.directory / "deploy.sh"), "--confirm-staging", "a" * 40],
+                              cwd=self.directory, env=self.environment, capture_output=True, text=True, check=False)
+
+    def test_unusable_unit_source_aborts_deploy_and_leaves_installed_unit_untouched(self):
+        for case in ("missing", "empty"):
+            with self.subTest(source=case):
+                self.setUp()
+                self.prepare_render_deploy()
+                installed = self.directory / "systemd" / "traderton-data.service"
+                installed.write_text("EXISTING UNIT\n")
+                source = self.directory / "traderton-data.service"
+                if case == "missing":
+                    source.unlink()
+                else:
+                    source.write_text("")
+                result = self.run_render_deploy()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("missing or empty", result.stderr)
+                self.assertEqual(installed.read_text(), "EXISTING UNIT\n")
+                self.assertFalse((self.directory / "etc" / "release-sha").exists())
+
+    def test_render_installs_every_unit_for_the_env_with_mode_0644(self):
+        self.prepare_render_deploy()
+        result = self.run_render_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        installed = self.directory / "systemd"
+        for unit in ("traderton-data.service", "traderton-backup.service", "traderton-backup-alert.service",
+                     "traderton-backup.timer", "traderton-backup-health.service", "traderton-backup-health.timer"):
+            text = (installed / unit).read_text()
+            self.assertNotIn("@ENV@", text, unit)
+            self.assertEqual((installed / unit).stat().st_mode & 0o777, 0o644, unit)
+        self.assertIn("/opt/traderton/staging/", (installed / "traderton-backup.service").read_text())
+
+    def test_deploy_rejects_repositories_not_ending_in_the_env_before_rendering(self):
+        for repository in ("s3:https://backup.test/traderton", "s3:https://backup.test/traderton/staging-old",
+                           "s3:https://backup.test/traderton/production"):
+            with self.subTest(repository=repository):
+                self.setUp()
+                self.prepare_render_deploy()
+                (self.directory / ".env.backup").write_text(f"RESTIC_REPOSITORY={repository}\n")
+                result = self.run_render_deploy()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("RESTIC_REPOSITORY", result.stderr)
+                self.assertNotIn(repository, result.stderr)
+                self.assertEqual(list((self.directory / "systemd").glob("*")), [])
 
 if __name__ == "__main__":
     unittest.main()

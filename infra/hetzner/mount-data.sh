@@ -20,9 +20,18 @@ done
 [[ -n "$device" && -b "$device" ]] || { echo 'Traderton data volume is not attached' >&2; exit 1; }
 
 # Format the volume on first use (Hetzner does not format it; automount=false).
-if [[ "$(blkid -s TYPE -o value "$device")" != "ext4" ]]; then
+# mkfs only when blkid AFFIRMATIVELY says there is no filesystem (exit 2, empty
+# output) and wipefs sees no signature. Any other blkid failure aborts: this
+# runs at every boot and must never reformat a volume it merely failed to probe.
+if fs_type=$(blkid -s TYPE -o value "$device" 2>/dev/null); then blkid_status=0; else blkid_status=$?; fi
+if [[ "$blkid_status" == 2 && -z "$fs_type" ]]; then
+  signatures=$(wipefs -n "$device") || { echo "Cannot inspect ${device} with wipefs; refusing to format" >&2; exit 1; }
+  [[ -z "$signatures" ]] || { echo "${device} has a signature blkid cannot identify; refusing to format" >&2; exit 1; }
   echo "Formatting ${device} as ext4 (first mount)"
   mkfs.ext4 -F "$device"
+elif [[ "$blkid_status" != 0 ]]; then
+  echo "blkid failed on ${device} (exit ${blkid_status}); refusing to format" >&2
+  exit 1
 fi
 [[ "$(blkid -s TYPE -o value "$device")" == ext4 ]] || { echo 'Unexpected data volume filesystem' >&2; exit 1; }
 install -d -m 0700 /srv/traderton

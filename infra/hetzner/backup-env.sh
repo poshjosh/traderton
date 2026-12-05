@@ -36,3 +36,44 @@ resolve_traderton_env() {
   fi
   export TRADERTON_ENV="$env"
 }
+
+# read_restic_repository <env-file> — prints RESTIC_REPOSITORY exactly as the
+# backup scripts will see it: by SOURCING the (already ownership/mode-checked)
+# file in a subshell, never by sed. Deploy time and run time (backup.sh sources
+# the same file) therefore cannot disagree, even if a later line reassigns it.
+read_restic_repository() {
+  ( set +u; source "$1" >/dev/null 2>&1 || exit 1; printf '%s' "${RESTIC_REPOSITORY:-}" )
+}
+
+# assert_repository_for_env <env> <restic-repository> — one restic repository
+# prefix per environment. Fails closed (return 1, message on stderr) unless the
+# repository, compared case-insensitively with trailing slashes stripped, ends
+# with /<env> and has no path segment naming the other environment. Messages
+# never include the repository value (it may embed credentials).
+assert_repository_for_env() {
+  local env=$1 repository=${2:-} other normalized segment
+  case "$env" in
+    staging) other=production;;
+    production) other=staging;;
+    *) echo "Unsupported Traderton environment '${env}' (expected staging or production)" >&2; return 1;;
+  esac
+  if [[ -z "$repository" ]]; then
+    echo 'Missing RESTIC_REPOSITORY in .env.backup' >&2
+    return 1
+  fi
+  normalized=${repository,,}
+  while [[ "$normalized" == */ ]]; do normalized=${normalized%/}; done
+  # Treat ':' like '/' so "s3:production" style prefixes are caught too.
+  local -a segments
+  IFS='/' read -r -a segments <<< "${normalized//:/\/}"
+  for segment in "${segments[@]}"; do
+    if [[ "$segment" == "$other" ]]; then
+      echo "RESTIC_REPOSITORY references '${other}' but this is the ${env} environment; use one restic repository prefix per environment" >&2
+      return 1
+    fi
+  done
+  if [[ "$normalized" != */"$env" ]]; then
+    echo "RESTIC_REPOSITORY must end with /${env} (one restic repository prefix per environment)" >&2
+    return 1
+  fi
+}

@@ -1,6 +1,10 @@
 # Restore a Traderton backup
 
-A backup is unproven until it has been restored. Run this on the VM of the environment you are checking (as root). Each environment has its own restic repository (one prefix per env, for example `.../traderton/staging`, `.../traderton/production`) and its own snapshot tag, `traderton-<env>`.
+A backup is unproven until it has been restored. Run this on the VM of the environment you are checking (as root). Each environment has its own restic repository (one prefix per env; `RESTIC_REPOSITORY` must end with `/<env>`, for example `.../traderton/staging`, `.../traderton/production`) and its own snapshot tag, `traderton-<env>`.
+
+Every restic command below needs `RESTIC_PASSWORD` and the S3 keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) in the environment; `set -a; source .env.backup; set +a` provides all of them (plus `RESTIC_REPOSITORY`). Without them restic prompts for a password or fails to reach the bucket.
+
+Retention: each backup runs `restic forget --tag traderton-<env> --group-by host,tags --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune`. The `--group-by host,tags` matters because the backup path is a random temp dir; with restic's default `host,paths` grouping every snapshot would be its own group and nothing would ever be pruned. Repositories written before this fix hold only snapshots that were never pruned; the first run after deploy applies the policy to them.
 
 The snapshot holds `postgres.dump` (`pg_dump -Fc`) and `redis.rdb`.
 

@@ -158,7 +158,7 @@ class BackupAlertTests(unittest.TestCase):
                 for line in docker_lines:
                     self.assertIn(f"--env-file .env.{env} ", line)
                 self.assertTrue(any(line.startswith(f"restic backup --tag traderton-{env} ") for line in lines), lines)
-                self.assertIn(f"restic forget --tag traderton-{env} --keep-daily 7 --keep-weekly 4 "
+                self.assertIn(f"restic forget --tag traderton-{env} --group-by host,tags --keep-daily 7 --keep-weekly 4 "
                               "--keep-monthly 6 --prune", lines)
                 self.assertNotIn(other, calls.read_text())
                 self.assertIn("touch /srv/traderton/backup-last-success", lines)
@@ -295,5 +295,85 @@ class BackupAlertTests(unittest.TestCase):
         self.environment["MOCK_MTIME"] = str(int(time.time()) + 3600)
         self.assertNotEqual(self.run_script(check, marker, alert).returncode, 0)
         self.assertEqual((self.directory / "alert.log").read_text().splitlines(), ["stale", "stale", "stale"])
+    def assert_repository(self, env, repository):
+        return subprocess.run(["bash", "-c", 'source "$1"; assert_repository_for_env "$2" "$3"', "_",
+                               str(ROOT / "backup-env.sh"), env, repository],
+                              capture_output=True, text=True, check=False)
+
+    def test_repository_must_end_with_the_env_and_not_name_the_other_env(self):
+        for env in ENVS:
+            other = "production" if env == "staging" else "staging"
+            accepted = (f"s3:https://h.test/bucket/traderton/{env}", f"s3:https://h.test/bucket/traderton/{env}/",
+                        f"s3:https://h.test/bucket/traderton/{env}///", f"S3:HTTPS://H.TEST/Traderton/{env.upper()}")
+            rejected = {
+                "other env": f"s3:https://h.test/bucket/traderton/{other}",
+                "other env uppercase": f"s3:https://h.test/bucket/traderton/{other.upper()}/",
+                "no env suffix": "s3:https://h.test/bucket/traderton",
+                "env not last": f"s3:https://h.test/bucket/{env}/traderton",
+                "suffix is only a substring": f"s3:https://h.test/bucket/traderton/my-{env}",
+                "other env earlier in path": f"s3:https://h.test/{other}/traderton/{env}",
+                "other env in scheme part": f"s3:{other}/traderton/{env}",
+                "empty": "",
+            }
+            for repository in accepted:
+                with self.subTest(env=env, accepted=repository):
+                    result = self.assert_repository(env, repository)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            for name, repository in rejected.items():
+                with self.subTest(env=env, rejected=name):
+                    result = self.assert_repository(env, repository)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("RESTIC_REPOSITORY", result.stderr)
+                    if repository:
+                        self.assertNotIn(repository, result.stderr)
+
+    def test_unknown_env_is_rejected_by_the_repository_assertion(self):
+        self.assertNotEqual(self.assert_repository("dev", "s3:x/traderton/dev").returncode, 0)
+
+    def test_deploy_and_run_time_read_the_repository_the_same_way(self):
+        # A later reassignment wins when the file is sourced; sed would see the first line.
+        env_file = self.directory / ".env.backup"
+        env_file.write_text("RESTIC_REPOSITORY=s3:x/traderton/production\nRESTIC_REPOSITORY=s3:x/traderton/staging\n")
+        result = subprocess.run(["bash", "-c", 'source "$1"; read_restic_repository "$2"', "_",
+                                 str(ROOT / "backup-env.sh"), str(env_file)], capture_output=True, text=True, check=False)
+        self.assertEqual(result.stdout, "s3:x/traderton/staging")
+
+    def run_backup(self, env, repository):
+        self.setUp()
+        self.install(env, "backup.sh")
+        (self.directory / ".env.backup").write_text(
+            f"RESTIC_REPOSITORY={repository}\nRESTIC_PASSWORD=pw-secret\nAWS_ACCESS_KEY_ID=ak\nAWS_SECRET_ACCESS_KEY=sk\n")
+        self.mock("id", "printf '0\\n'\n")
+        # backup-job.sh is a stub that records it ran.
+        (self.directory / "backup-job.sh").write_text("touch job.ran\n")
+        return self.run_script(self.directory / "backup.sh")
+
+    def test_backup_run_refuses_a_repository_for_the_wrong_env_before_the_restic_job(self):
+        for env in ENVS:
+            other = "production" if env == "staging" else "staging"
+            for repository in (f"s3:x/traderton/{other}", "s3:x/traderton", f"s3:x/traderton/{env}-old"):
+                with self.subTest(env=env, repository=repository):
+                    result = self.run_backup(env, repository)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("RESTIC_REPOSITORY", result.stderr)
+                    for secret in ("pw-secret", "sk", repository):
+                        self.assertNotIn(secret, result.stderr + result.stdout)
+                    self.assertFalse((self.directory / "job.ran").exists())
+
+    def test_backup_run_starts_the_job_for_the_matching_env_repository(self):
+        for env in ENVS:
+            with self.subTest(env=env):
+                result = self.run_backup(env, f"s3:x/traderton/{env}/")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((self.directory / "job.ran").exists())
+
+    def test_alert_without_backup_env_script_logs_and_exits_1(self):
+        self.install("production")
+        shutil.copy(ROOT / "backup-alert.sh", self.directory / "backup-alert.sh")
+        (self.directory / "backup-env.sh").unlink()
+        result = self.run_script(self.directory / "backup-alert.sh", "failed")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("backup-env.sh is missing", self.alert_log())
+
 if __name__ == "__main__":
     unittest.main()

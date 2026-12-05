@@ -28,20 +28,15 @@ for key in POSTGRES_PASSWORD REDIS_URL BOUNDARY_CONSUMER_ID BOUNDARY_KEY_ID BOUN
 done
 
 # Backups are part of every deploy: refuse to install and enable timers that
-# cannot work. .env.backup must be root-owned mode 600 and must not point at
-# the other environment's restic repository (one repo prefix per env).
+# cannot work. .env.backup must be root-owned mode 600 and must name this
+# environment's own restic repository (must end with /<env>).
 [[ -f .env.backup && $(stat -c %a .env.backup) == 600 && $(stat -c %u .env.backup) == 0 ]] || { echo "Provide root-owned .env.backup (mode 600) for the ${env} backups; upload it with scripts/deploy.sh (local .env.backup.${env})" >&2; exit 1; }
-restic_repository=$(sed -n 's/^RESTIC_REPOSITORY=//p' .env.backup | tail -n1)
-[[ -n "$restic_repository" ]] || { echo 'Missing RESTIC_REPOSITORY in .env.backup' >&2; exit 1; }
-case "$env" in
-  production) other_env=staging;;
-  *) other_env=production;;
-esac
-if [[ "${restic_repository,,}" == *"$other_env"* ]]; then
-  echo "RESTIC_REPOSITORY in .env.backup references '${other_env}' but this is the ${env} VM; use one restic repository prefix per environment" >&2
-  exit 1
-fi
-unset restic_repository other_env
+# Same validation as backup.sh at run time, and the same read: the file is
+# sourced in a subshell (read_restic_repository), not sed-parsed.
+source ./backup-env.sh
+restic_repository=$(read_restic_repository .env.backup) || { echo 'Could not read .env.backup' >&2; exit 1; }
+assert_repository_for_env "$env" "$restic_repository" || exit 1
+unset restic_repository
 # Materialize the fixed-name files compose.yaml expects (./.env, ./Caddyfile)
 # from the uploaded per-env files. A copy, not a symlink, so the materialized
 # files survive even if the source is later removed. chmod 600 is applied to
@@ -81,8 +76,18 @@ done
 # Unit files are templates (@ENV@ placeholder); render them for this env so
 # the installed paths always match /opt/traderton/<env>.
 render_unit() {
-  sed "s/@ENV@/${env}/g" "$1" > "/etc/systemd/system/$1"
-  chmod 0644 "/etc/systemd/system/$1"
+  local source_file=$1 rendered
+  [[ -s "$source_file" ]] || { echo "Unit template ${source_file} is missing or empty" >&2; exit 1; }
+  # Render to a temp file and install atomically: a failed render must never
+  # truncate a unit that is already installed.
+  rendered=$(mktemp)
+  if ! sed "s/@ENV@/${env}/g" "$source_file" > "$rendered" || [[ ! -s "$rendered" ]]; then
+    rm -f "$rendered"
+    echo "Failed to render ${source_file}" >&2
+    exit 1
+  fi
+  install -m 0644 "$rendered" "/etc/systemd/system/${source_file}" || { rm -f "$rendered"; exit 1; }
+  rm -f "$rendered"
 }
 render_unit traderton-data.service
 install -d -m 0755 /etc/systemd/system/docker.service.d
