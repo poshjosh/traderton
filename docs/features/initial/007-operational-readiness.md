@@ -277,25 +277,22 @@ Per tick, in order:
 These are two SEPARATE, complementary artifacts:
 
 - **Full-DB backup** (`infra/hetzner/backup.sh` → `infra/hetzner/backup-job.sh`): a
-  `pg_dump -Fc` of the entire `traderton` database plus a Redis RDB snapshot, pushed to
-  a restic repository and pruned with `--keep-daily 7 --keep-weekly 4 --keep-monthly 6`.
-  The temp staging dir is created under `/srv/traderton` (the restic-backed volume).
+  `pg_dump -Fc` of the entire `traderton` database plus a Redis RDB snapshot, uploaded to
+  AWS S3 (`s3://<bucket>/<prefix>/<env>/<UTC timestamp>/`). Retention is an S3 lifecycle
+  rule (35 days by default), not client-side pruning. The temp staging dir is created under
+  `/srv/traderton`. See `infra/hetzner/docs/restore-backup.md`.
 - **Journal partition archive**: when `archiveBeforeDrop` is on, the maintenance loop
   writes a per-partition CSV gzip at `<archiveDir>/journal_events_YYYY_MM.csv.gz`
   (streamed via `COPY (SELECT * FROM <partition>) TO STDOUT WITH CSV` through gzip)
   immediately before dropping that month's partition.
-
 The partition archive is a finer-grained artifact that preserves a dropped month's
-audit rows as CSV independently of the restic snapshots. This matters because
-restic's `--keep-monthly 6` would otherwise be the only copy of a dropped month, and
-only for six months — once a month ages past the audit cutoff AND past restic's
-monthly retention, it is gone unless it was archived.
-
-**Recommended operator setup:** mount `archiveDir` on `/srv/traderton` (the
-restic-backed volume). The `*.csv.gz` archives are then themselves captured by the
-restic backup, giving the dropped months the same off-host durability as the full-DB
-dumps while remaining individually restorable.
-
+audit rows as CSV independently of the S3 backups. This matters because the S3
+retention window (35 days by default) would otherwise be the only copy of a dropped
+month, and only for that long.
+**Operator note:** `backup-job.sh` uploads only `postgres.dump` and `redis.rdb`, so the
+`*.csv.gz` archives are not captured by the S3 backup. Keep `archiveDir` on the data
+volume (`/srv/traderton`) and copy it off-host separately if you need it to outlive the
+host.
 ### How to restore an archived month
 
 Given `<archiveDir>/journal_events_YYYY_MM.csv.gz` for the UTC month `YYYY-MM`:

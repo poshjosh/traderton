@@ -6,6 +6,15 @@ throughout. Each environment has its own Terraform workspace, its own
 `<env>.tfvars`, its own S3 state key (`traderton/<env>/terraform.tfstate`), and
 its own `.env.<env>` runtime secrets file.
 
+> **Status (2026-12-05):** only **production** is provisioned. Staging was
+> destroyed on purpose with `scripts/destroy.sh` (see [Teardown](#teardown));
+> `staging.tfvars`, `.env.staging` and the staging Terraform workspace/state key
+> were kept, so staging can be re-created by following this guide with
+> `<env>` = `staging` (also see the herobids runbook
+> `infra/hetzner/docs/runbooks/recreate-staging.md`). `staging.tfvars` has
+> `backup_bucket_enabled = false`, so staging is created without a backup
+> bucket unless you flip it to `true`; its data starts empty.
+
 > Resource identifiers in `main.tf` are literally named `*.staging`
 > (`hcloud_server.staging`, etc.) for historical reasons. That is only the
 > Terraform address — the actual Hetzner resources are named and labelled per
@@ -104,13 +113,13 @@ Terraform creates the backup storage, so no manual AWS setup is needed (when `ba
 - IAM user `traderton-<env>-backup` with an inline policy allowing only `s3:PutObject`, `s3:GetObject`, `s3:AbortMultipartUpload` on `traderton/<env>/*`, `s3:ListBucket` limited to that prefix, and `s3:ListBucketMultipartUploads`. There is no delete permission and no access to other buckets or the other env's prefix.
 - The AWS key in `.env.terraform` (same account as the state bucket) must be allowed to create buckets and IAM users.
 
-How `.env.backup.<env>` gets made: when `scripts/deploy.sh --env <env>` finds no local `.env.backup.<env>`, it reads the outputs `backup_s3_uri`, `backup_aws_region`, `backup_access_key_id` and `backup_secret_access_key` (read-only, the env's own `TF_DATA_DIR`, never creates a workspace) and writes the file with mode 600, plus blank `ALERT_*` keys to fill in if you want email alerts. Secrets are never printed. If the outputs are empty (bucket disabled, or `plan-apply.sh` has not been run yet) it stops with a message to run `bash plan-apply.sh --env <env>` or to create the file by hand. A staging `backup_bucket_enabled = false` is a valid choice for an environment being torn down.
+How `.env.backup.<env>` gets made: when `scripts/deploy.sh --env <env>` finds no local `.env.backup.<env>`, it reads the outputs `backup_s3_uri`, `backup_aws_region`, `backup_access_key_id` and `backup_secret_access_key` (read-only, the env's own `TF_DATA_DIR`, never creates a workspace) and writes the file with mode 600, plus blank `ALERT_*` keys to fill in if you want email alerts. Secrets are never printed. If the outputs are empty (bucket disabled, or `plan-apply.sh` has not been run yet) it stops with a message to run `bash plan-apply.sh --env <env>` or to create the file by hand. `staging.tfvars` currently sets `backup_bucket_enabled = false` (staging is not provisioned), so a re-created staging has no bucket and `deploy.sh --env staging` stops until you flip it to `true` and re-run `plan-apply.sh --env staging` or create `.env.backup.staging` by hand.
 
 Region: `plan-apply.sh` and `scripts/destroy.sh` pass `-var backup_aws_region=$TF_BACKEND_REGION` so backups sit in the state bucket's region. Set `BACKUP_AWS_REGION` in the shell to override; with neither set, the var file or the default (`us-east-1`) applies. The rule is: `BACKUP_AWS_REGION`, then `TF_BACKEND_REGION`, then the var file/default. Changing the region of an existing bucket would replace it, which `prevent_destroy` blocks on purpose.
 
 Secret in state: the IAM access key secret is stored in the Terraform state (the output is marked sensitive, which only hides it from CLI output). Keep the state bucket private and encrypted and limit who can read it. The key can write and read backups but cannot delete them.
 
-Teardown: `scripts/destroy.sh` refuses to destroy a backup bucket automatically. If the plan contains it, the script lists the actual resource addresses and aborts. Decide what to do with the backups, empty the bucket (all object versions) and remove it deliberately, or `terraform state rm` the aws backup resources to keep it, then re-run.
+Teardown: `scripts/destroy.sh` refuses to destroy a backup bucket automatically. If the plan contains it, the script lists the actual resource addresses and aborts. `staging.tfvars` has `backup_bucket_enabled = false`, so a staging teardown plan does not contain a bucket. Production's bucket `traderton-production-backups` is never destroyed by the script. Decide what to do with the backups, empty the bucket (all object versions) and remove it deliberately, or `terraform state rm` the aws backup resources to keep it, then re-run.
 
 ## Phase 4 - Setup Domain Records (A and AAAA)
 
@@ -237,7 +246,7 @@ curl --resolve "<api_hostname>:443:<public_ip>" https://<api_hostname>/health/re
 > stale shell can re-upload a cached copy of the file instead of what's
 > actually on disk now.
 
-Optional live boundary test (staging only):
+Optional live boundary test (staging only; staging is not provisioned since 2026-12-05, re-create it first):
 
 ```sh
 scripts/shell/tests/run-live-boundary.sh --env-file infra/hetzner/.env.staging
@@ -258,4 +267,4 @@ bash scripts/destroy.sh --env staging --var-file staging.tfvars --backend-env-fi
 - The var file must have a top-level `environment = "<env>"` line (not nested or commented); a mismatched file is refused. The script also passes `-var environment=<env>` and ignores `TF_VAR_environment`.
 - The destroy is planned once (`plan -destroy -out`, mode 600) and that exact plan is applied. The script aborts before prompting unless the plan deletes exactly 5 resources, including `traderton-<env>-data`; if the plan contains other resources (for example the S3 backup bucket) it lists their addresses and counts and aborts, and a backup bucket is never destroyed automatically (see [Backup bucket](#backup-bucket)). It warns if `terraform state list` is not empty afterwards.
 - A leftover `zz_destroy_override.tf` (interrupted run) makes both `destroy.sh` and `plan-apply.sh` refuse to run; check no destroy is active, then delete it. An explicit `--backend-env-file` must exist.
-- The Terraform workspace and the S3 state key are kept (empty), and DNS records are not touched. Re-create the environment with `bash plan-apply.sh --env <env>`.
+- The Terraform workspace and the S3 state key are kept (empty), and DNS records are not touched. Re-create the environment with `bash plan-apply.sh --env <env>`. Staging was torn down this way on 2026-12-05 and is not provisioned; production is unaffected.

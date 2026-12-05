@@ -1,5 +1,5 @@
 # Bug Report: Backup units and scripts hard-coded to staging
-- **Status:** FIXED (code and offline tests; production deploy and live verification pending, plan Phase 0.4)
+- **Status:** FIXED and verified on production 2026-12-05 (see "Status" at the end)
 - **Severity:** High
 - **Date:** 2026-12-05
 - **Summary:** Every backup unit and script named `/opt/traderton/staging`, `.env.staging`, the `traderton-staging` tag and a staging host marker. On the production host nothing could run, so production has never had a backup, and a reboot would likely have left Docker down.
@@ -53,3 +53,9 @@ Owner decision: no manual AWS setup. `main.tf` now creates `traderton-<env>-back
 ## Found in production verification: backup job used `docker compose`
 On the production host the systemd-run `backup-job.sh` failed with `error while interpolating services.migrate.image: required variable BOUNDARY_IMAGE is missing a value`. `docker compose ... exec/cp` interpolates the whole `compose.yaml`, and `BOUNDARY_IMAGE`, `SITE_IMAGE` and `DATABASE_URL` are exported only by `deploy-on-host.sh`, so every nightly backup would have failed. A manual run with those set to `unused` completed, which showed the rest of the job was sound.
 Fix: `backup-job.sh` no longer calls `docker compose`. It finds the running container per service with `docker ps -q --filter label=com.docker.compose.service=<svc> --filter status=running`, requires exactly one (otherwise fails naming the service and the count), then uses `docker exec -i <id> pg_dump ...`, `docker exec <id> redis-cli --rdb /data/backup.rdb` and `docker cp <id>:/data/backup.rdb`. Empty-file checks now run for both files before any upload. `backup.sh`, `backup-health.sh`, `backup-alert.sh` and `check-backup-success.sh` were checked and never used compose. `tests/offline-guards.sh` now rejects `docker compose` in the backup scripts; unit tests cover pg_dump failure, zero/two containers and the rdb copy. Verified offline only; not yet re-run on the host.
+## Status
+Fixed and verified on production 2026-12-05: the nightly path was run via systemd (`traderton-backup.service`), a second upload succeeded, and a backup was restored into a scratch `postgres:16` container.
+Follow-ups still open:
+- `cloud-init.sh.tftpl` still installs the unused `restic` package. Editing it would force a VM replacement (`user_data` is immutable), so it is left as is.
+- `destroy.sh`: partial-destroy handling and the `state list` exit-code check.
+- The aws-cli backup image is pinned by tag (`amazon/aws-cli:2.32.29`), not by digest.

@@ -8,6 +8,16 @@ only at a URL (`TRADERTON_BOUNDARY_URL`), HMAC-authenticated over HTTPS.
 This README is a reference to the directory and its entry points. For the
 end-to-end runbook, follow [`docs/setup.md`](./docs/setup.md).
 
+> **Environment status (2026-12-05):** only **production** is provisioned.
+> Staging (VM and 50 GB data volume) was destroyed on purpose with
+> `scripts/destroy.sh`; its `staging.tfvars`, `.env.staging` and Terraform
+> workspace/state key were kept. Re-create it with
+> `bash plan-apply.sh --env staging` following [`docs/setup.md`](./docs/setup.md)
+> and the herobids runbook `infra/hetzner/docs/runbooks/recreate-staging.md`
+> (herobids repo). Staging has `backup_bucket_enabled = false` in `staging.tfvars`,
+> so it is created without a backup bucket (flip it to `true` first if you want
+> one), and its data starts empty.
+
 ## What's here
 
 | Artifact | Purpose |
@@ -32,7 +42,7 @@ First time setup
 Routine flow
 
 - **Image** — pushed to ghcr.io automatically on push to `main` (`.github/workflows/build-push.yml`). No manual build.
-- **Deploy** — `bash scripts/deploy.sh --env staging` (`docs/setup.md` "Phase 5"). With no `--release-sha`, the script waits for CI to build-and-push `origin/main`, then deploys that SHA; pass `--release-sha <sha>` to skip the wait and re-deploy an already-built commit.
+- **Deploy** — `bash scripts/deploy.sh --env production` (or `--env staging` once staging is re-created) (`docs/setup.md` "Phase 5"). With no `--release-sha`, the script waits for CI to build-and-push `origin/main`, then deploys that SHA; pass `--release-sha <sha>` to skip the wait and re-deploy an already-built commit.
 - **Wire Herobids** — set `TRADERTON_BOUNDARY_URL` + matching HMAC creds (`docs/setup.md` "Phase 3 — Wire them together").
 
 ## Environment model
@@ -47,8 +57,8 @@ Terraform's local data dir is per environment as well: `plan-apply.sh` and
 never the shared `.terraform/`. The S3 key is fixed at `init` time, and `init`
 rejects a workspace selection left over from the other env. For a manual
 session, use the same dir, e.g.
-`TF_DATA_DIR=.terraform-envs/staging terraform output -raw public_ip` after a
-`plan-apply.sh --env staging` run.
+`TF_DATA_DIR=.terraform-envs/production terraform output -raw public_ip` after a
+`plan-apply.sh --env production` run.
 
 ## Variables
 
