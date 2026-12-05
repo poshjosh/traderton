@@ -192,4 +192,37 @@ if bash deploy-on-host.sh --confirm-staging 012345678901234567890123456789012345
   echo 'Deploy accepted a non-staging host' >&2
   exit 1
 fi
+# S3 backup bucket (Terraform-managed): protected, private, versioned, backup-only IAM.
+awk '/^resource "aws_s3_bucket" "backups"/{f=1} f&&/prevent_destroy = true/{ok=1} f&&/^}/{exit} END{exit !ok}' main.tf || {
+  echo 'aws_s3_bucket.backups must keep lifecycle prevent_destroy = true' >&2
+  exit 1
+}
+if grep -Eqi 's3:(\*|delete|putbucketpolicy|putlifecycle)|iam:\*' main.tf; then
+  echo 'main.tf must not grant s3:Delete*/s3:* or broad IAM actions to the backup user' >&2
+  exit 1
+fi
+# The only s3: actions/keys in main.tf are the backup ones.
+unexpected_actions=$(grep -Eo 's3:[A-Za-z*]+' main.tf | sort -u | grep -Evx 's3:(PutObject|GetObject|AbortMultipartUpload|ListBucket|ListBucketMultipartUploads|prefix)' || true)
+[[ -z "$unexpected_actions" ]] || { echo "main.tf grants unexpected s3 actions: ${unexpected_actions}" >&2; exit 1; }
+grep -Fq 'backup_bucket_name = "traderton-${var.environment}-backups"' main.tf
+grep -Fq 'block_public_acls       = true' main.tf
+grep -Fq 'restrict_public_buckets = true' main.tf
+grep -Fq 'status = "Enabled"' main.tf
+grep -Fq 'sse_algorithm = "AES256"' main.tf
+grep -Fq 'sensitive   = true' main.tf
+grep -Fq 'source  = "hashicorp/aws"' main.tf
+grep -Fq 'registry.terraform.io/hashicorp/aws' .terraform.lock.hcl
+grep -Fq 'registry.terraform.io/hetznercloud/hcloud' .terraform.lock.hcl
+grep -Fq 'backup_aws_region=${TF_BACKEND_REGION}' plan-apply.sh
+grep -Fq 'backup_aws_region=${TF_BACKEND_REGION}' scripts/destroy.sh
+# destroy.sh lifts prevent_destroy on the bucket too, but refuses to destroy a bucket automatically.
+awk '/^resource "aws_s3_bucket" "backups"/{f=1} f&&/prevent_destroy = false/{ok=1} END{exit !ok}' scripts/destroy.sh
+grep -Fq 'never destroys a backup bucket automatically' scripts/destroy.sh
+# deploy.sh generates .env.backup.<env> from Terraform outputs without echoing secrets.
+grep -Fq 'terraform_output -raw backup_secret_access_key 2>/dev/null' scripts/deploy.sh
+grep -Fq 'assert_backup_uri_for_env "$TRADERTON_ENV" "$uri"' scripts/deploy.sh
+if grep -Eq 'echo[^#]*\$\{?(secret|key_id)\b' scripts/deploy.sh; then
+  echo 'deploy.sh must never echo the generated backup credentials' >&2
+  exit 1
+fi
 echo 'Offline staging guards passed'

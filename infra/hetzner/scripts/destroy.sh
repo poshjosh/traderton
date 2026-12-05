@@ -10,15 +10,23 @@
 # workspace and its state key are kept, so plan-apply.sh --env <env> recreates
 # the environment.
 #
-# prevent_destroy: hcloud_volume.data has `prevent_destroy = true` in main.tf.
-# For the duration of the run a temporary override file (zz_destroy_override.tf)
-# sets it to false; a trap removes it on exit. main.tf is never edited. A
-# leftover override (SIGKILL/power loss) aborts the next run; plan-apply.sh
+# prevent_destroy: hcloud_volume.data and aws_s3_bucket.backups have
+# `prevent_destroy = true` in main.tf. For the duration of the run a temporary
+# override file (zz_destroy_override.tf) sets it to false on both; a trap
+# removes it on exit. main.tf is never edited. A leftover override (SIGKILL/power loss) aborts the next run; plan-apply.sh
 # refuses to run while it exists. Delete it by hand after checking.
 #
 # The destroy that runs is the exact plan that was previewed: `plan -destroy
 # -out` (mode 600, under TF_DATA_DIR), checked (5 resources, volume
-# traderton-<env>-data), then `apply <plan>`. The plan file is removed on exit.
+# traderton-<env>-data), then `apply <plan>`.
+#
+# Backup bucket: if the plan includes the S3 backup bucket (or any other resource
+# beyond the 5 Hetzner ones), destroy.sh aborts and lists the actual addresses.
+# It never destroys a backup bucket automatically: it may hold the only copies of
+# the env's backups. Empty and remove it deliberately (or `terraform state rm`
+# the aws_* backup resources to keep it), then re-run. Staging normally sets
+# backup_bucket_enabled = false and so still sees exactly 5 resources.
+# The plan file is removed on exit.
 #
 # Usage:
 #   destroy.sh --env <staging|production> [--var-file <path>] [--backend-env-file <path>]
@@ -157,6 +165,14 @@ export TF_DATA_DIR=".terraform-envs/${ENVIRONMENT}"
 rm -f "${TF_DATA_DIR}/environment"
 
 [[ -n "${TF_BACKEND_BUCKET:-}" ]] || { echo 'ERROR: TF_BACKEND_BUCKET is not set (source --backend-env-file or export it).' >&2; exit 1; }
+# Same backup-region rule as plan-apply.sh: BACKUP_AWS_REGION wins, else
+# TF_BACKEND_REGION; the -var beats the var file, and with neither set none is passed.
+REGION_ARGS=()
+if [[ -n "${BACKUP_AWS_REGION:-}" ]]; then
+  REGION_ARGS=(-var "backup_aws_region=${BACKUP_AWS_REGION}")
+elif [[ -n "${TF_BACKEND_REGION:-}" ]]; then
+  REGION_ARGS=(-var "backup_aws_region=${TF_BACKEND_REGION}")
+fi
 TF_BACKEND_REGION="${TF_BACKEND_REGION:-us-east-1}"
 
 INIT_ARGS=(-input=false -reconfigure \
@@ -205,6 +221,12 @@ resource "hcloud_volume" "data" {
     prevent_destroy = false
   }
 }
+# The bucket stays protected in practice: destroy.sh aborts if the plan contains it.
+resource "aws_s3_bucket" "backups" {
+  lifecycle {
+    prevent_destroy = false
+  }
+}
 EOF
 echo "==> Wrote temporary prevent_destroy override (auto-removed on exit)."
 terraform init "${INIT_ARGS[@]}" >/dev/null
@@ -216,7 +238,7 @@ mkdir -p "${TF_DIR}/${TF_DATA_DIR}"
 rm -f "$PLAN_FILE"
 echo ""
 echo "==> [${ENVIRONMENT}] Previewing resources to destroy (expect ${EXPECTED_DESTROY_COUNT}: ssh key, firewall, server, volume ${VOLUME_NAME}, volume attachment)..."
-(umask 077; terraform plan -destroy -input=false -var-file="$VAR_FILE" -var "environment=${ENVIRONMENT}" -out="$PLAN_FILE")
+(umask 077; terraform plan -destroy -input=false -var-file="$VAR_FILE" -var "environment=${ENVIRONMENT}" ${REGION_ARGS[@]+"${REGION_ARGS[@]}"} -out="$PLAN_FILE")
 chmod 600 "$PLAN_FILE"
 
 plan_matches_expectation() {
@@ -236,9 +258,40 @@ plan_matches_expectation() {
       && grep -Eq "name[[:space:]]*=[[:space:]]*\"${VOLUME_NAME}\"[[:space:]]*->[[:space:]]*null" <<<"$shown"
   fi
 }
+# explain_unexpected_plan — prints what the plan actually contains (address +
+# action; or the "will be ..." lines without jq) and sets BUCKET_IN_PLAN.
+BUCKET_IN_PLAN=false
+explain_unexpected_plan() {
+  local listing="" total=""
+  if command -v jq >/dev/null 2>&1; then
+    local shown
+    shown="$(terraform show -json "$PLAN_FILE" 2>/dev/null)" || shown=""
+    listing="$(jq -r '.resource_changes[]? | select(.mode == "managed" and .change.actions != ["no-op"])
+      | "  - \(.address // .type) (\(.change.actions | join(",")))"' <<<"$shown" 2>/dev/null)" || listing=""
+    total="$(jq -r '[.resource_changes[]? | select(.mode == "managed" and .change.actions != ["no-op"])] | length' <<<"$shown" 2>/dev/null)" || total=""
+    if jq -e '[.resource_changes[]? | select(.type == "aws_s3_bucket" and .change.actions != ["no-op"])] | length > 0' >/dev/null 2>&1 <<<"$shown"; then
+      BUCKET_IN_PLAN=true
+    fi
+  else
+    local text
+    text="$(terraform show -no-color "$PLAN_FILE" 2>/dev/null)" || text=""
+    listing="$(grep -E '^[[:space:]]*# .+ will be |^[[:space:]]*# .+ must be ' <<<"$text" | sed -E 's/^[[:space:]]*# /  - /' || true)"
+    total="$(grep -Ec '^[[:space:]]*# .+ will be |^[[:space:]]*# .+ must be ' <<<"$text" || true)"
+    if grep -Eq 'aws_s3_bucket\.backups' <<<"$text"; then BUCKET_IN_PLAN=true; fi
+  fi
+  echo "       The plan contains ${total:-?} resource change(s); expected exactly ${EXPECTED_DESTROY_COUNT} deletions:" >&2
+  if [[ -n "$listing" ]]; then echo "$listing" >&2; else echo "  (could not list the plan's resources)" >&2; fi
+}
 if ! plan_matches_expectation; then
   echo "ERROR: the destroy plan is not the expected one (exactly ${EXPECTED_DESTROY_COUNT} resources, all deletions, including volume '${VOLUME_NAME}')." >&2
-  echo "       Wrong state, workspace or Hetzner project? Nothing was destroyed." >&2
+  explain_unexpected_plan
+  if [[ "$BUCKET_IN_PLAN" == "true" ]]; then
+    echo "       This environment has an S3 backup bucket in state (aws_s3_bucket.backups). destroy.sh never destroys a backup bucket automatically:" >&2
+    echo "       it may hold the only copies of this environment's backups. Decide their fate first, empty the bucket (all object versions)" >&2
+    echo "       and remove it deliberately, or 'terraform state rm' the aws_* backup resources to keep it, then re-run. Nothing was destroyed." >&2
+  else
+    echo "       Wrong state, workspace or Hetzner project? Nothing was destroyed." >&2
+  fi
   exit 1
 fi
 

@@ -1,4 +1,5 @@
 mock_provider "hcloud" {}
+mock_provider "aws" {}
 
 variables {
   environment         = "staging"

@@ -35,7 +35,7 @@ its own `.env.<env>` runtime secrets file.
 
 - **Create the runtime secrets file.** Copy `infra/hetzner/.env.environment.example` → `.env.<env>` (e.g. `.env.production`) and fill in the runtime secrets. There is no `.env.<env>.example`; `.env.environment.example` is the single committed template for every environment. It carries `POSTGRES_PASSWORD`, `REDIS_URL`, `BOUNDARY_CONSUMER_ID`, `BOUNDARY_KEY_ID`, `BOUNDARY_SIGNING_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, `NODE_ENV`, and `GHCR_USERNAME`/`GHCR_TOKEN`. Set `NODE_ENV=<env>` (the template defaults to `staging`). `scripts/deploy.sh` uploads this file to the VM as `.env.<env>` (mode 600).
 
-- **(For deploy, Phase 5) create the backup env file.** Copy `.env.backup.environment.example` → `.env.backup.<env>` and fill in the S3/alert values. Backups go to AWS S3 for both envs: one prefix per env, `BACKUP_S3_URI` must be `s3://<bucket>/<prefix>/<env>` (lowercase `s3://`, non-empty bucket, no `//`, at most one trailing slash, ends with `/<env>`), with a dedicated backup IAM key (not the Terraform-state credentials). Bucket setup, IAM policy and retention: [`restore-backup.md`](./restore-backup.md#bucket-and-iam-setup). `scripts/deploy.sh` uploads it as `.env.backup` (production requires `.env.backup.production`; a plain local `.env.backup` is only a warned, deprecated fallback for staging), and the on-host deploy hard-fails without a root-owned mode-600 `.env.backup`, or if `BACKUP_S3_URI` does not end in `/<env>` or names the other env (`backup.sh` re-checks this on every run). Hosts have no sendmail; without one, alerts only reach syslog.
+- **(For deploy, Phase 5) the backup env file is normally generated.** `scripts/deploy.sh` writes `.env.backup.<env>` (mode 600) from the Terraform outputs of the S3 backup bucket that `plan-apply.sh` created, if the file does not exist; see [Backup bucket](#backup-bucket). An existing `.env.backup.<env>` always wins and is never overwritten, so you can still create it by hand from `.env.backup.environment.example` (`BACKUP_S3_URI` must be `s3://<bucket>/<prefix>/<env>`: lowercase `s3://`, non-empty bucket, no `//`, at most one trailing slash, ends with `/<env>`; use a dedicated backup IAM key, not the Terraform-state credentials). `scripts/deploy.sh` uploads it as `.env.backup` (production never falls back to a shared file; a plain local `.env.backup` is only a warned, deprecated fallback for staging and is used before generation), and the on-host deploy hard-fails without a root-owned mode-600 `.env.backup`, or if `BACKUP_S3_URI` does not end in `/<env>` or names the other env (`backup.sh` re-checks this on every run). Hosts have no sendmail; without one, alerts only reach syslog.
 
 ## Phase 2 - Generate deploy key and use in tfvars
 
@@ -78,11 +78,12 @@ bash plan-apply.sh --env <env>
 # review the plan output; answer 'y' to apply (or pass --yes for automation)
 ```
 
-This creates (or completes) the SSH key, firewall, VM, data volume, and the
-volume attachment.
+This creates (or completes) the SSH key, firewall, VM, data volume, the volume
+attachment and, unless `backup_bucket_enabled = false`, the S3 backup bucket with
+its backup-only IAM user (see [Backup bucket](#backup-bucket)).
 
 **Review the plan before confirming.** On a first full provision you expect
-roughly `5 to add, 0 to destroy`. On a **resumed** provision (some resources
+roughly `5 to add, 0 to destroy` (14 with the backup bucket: 9 more AWS resources: bucket, public access block, versioning, encryption, lifecycle configuration, TLS-only bucket policy, IAM user, IAM user policy, access key). On a **resumed** provision (some resources
 already exist from an earlier partial apply) you'll see fewer adds and
 `0 to destroy` — e.g. only `hcloud_server.staging` and
 `hcloud_volume_attachment.data`. If the plan proposes to **destroy or replace**
@@ -96,6 +97,20 @@ Get the public IP (use `-raw` to get an unquoted value you can pass to `dig`,
 # from infra/hetzner; plan-apply.sh keeps each env's Terraform data dir in .terraform-envs/<env>
 TF_DATA_DIR=.terraform-envs/<env> terraform output -raw public_ip
 ```
+
+## Backup bucket
+Terraform creates the backup storage, so no manual AWS setup is needed (when `backup_bucket_enabled` is true, the default):
+- `aws_s3_bucket.backups` named `traderton-<env>-backups` (`prevent_destroy`), public access fully blocked, versioning on, SSE-S3 (AES256), a bucket policy denying non-TLS requests (`aws:SecureTransport = false`; the backup user uses https), and lifecycle rules on the prefix `traderton/<env>/`: objects expire `backup_retention_days` (default 35) days after upload, noncurrent versions are removed one day later (so data is gone about N+1 days after upload), expired delete markers are cleaned up by a second rule, and incomplete multipart uploads are aborted after 7 days.
+- IAM user `traderton-<env>-backup` with an inline policy allowing only `s3:PutObject`, `s3:GetObject`, `s3:AbortMultipartUpload` on `traderton/<env>/*`, `s3:ListBucket` limited to that prefix, and `s3:ListBucketMultipartUploads`. There is no delete permission and no access to other buckets or the other env's prefix.
+- The AWS key in `.env.terraform` (same account as the state bucket) must be allowed to create buckets and IAM users.
+
+How `.env.backup.<env>` gets made: when `scripts/deploy.sh --env <env>` finds no local `.env.backup.<env>`, it reads the outputs `backup_s3_uri`, `backup_aws_region`, `backup_access_key_id` and `backup_secret_access_key` (read-only, the env's own `TF_DATA_DIR`, never creates a workspace) and writes the file with mode 600, plus blank `ALERT_*` keys to fill in if you want email alerts. Secrets are never printed. If the outputs are empty (bucket disabled, or `plan-apply.sh` has not been run yet) it stops with a message to run `bash plan-apply.sh --env <env>` or to create the file by hand. A staging `backup_bucket_enabled = false` is a valid choice for an environment being torn down.
+
+Region: `plan-apply.sh` and `scripts/destroy.sh` pass `-var backup_aws_region=$TF_BACKEND_REGION` so backups sit in the state bucket's region. Set `BACKUP_AWS_REGION` in the shell to override; with neither set, the var file or the default (`us-east-1`) applies. The rule is: `BACKUP_AWS_REGION`, then `TF_BACKEND_REGION`, then the var file/default. Changing the region of an existing bucket would replace it, which `prevent_destroy` blocks on purpose.
+
+Secret in state: the IAM access key secret is stored in the Terraform state (the output is marked sensitive, which only hides it from CLI output). Keep the state bucket private and encrypted and limit who can read it. The key can write and read backups but cannot delete them.
+
+Teardown: `scripts/destroy.sh` refuses to destroy a backup bucket automatically. If the plan contains it, the script lists the actual resource addresses and aborts. Decide what to do with the backups, empty the bucket (all object versions) and remove it deliberately, or `terraform state rm` the aws backup resources to keep it, then re-run.
 
 ## Phase 4 - Setup Domain Records (A and AAAA)
 
@@ -241,6 +256,6 @@ bash scripts/destroy.sh --env staging --var-file staging.tfvars --backend-env-fi
 - The data volume `traderton-<env>-data` (Postgres and Redis) is **deleted permanently**. Take and verify a backup first if you need the data.
 - The script asks you to type the env name and then the volume name. `--yes` skips both and works for staging only. Production needs `--i-understand-this-is-production` and always prompts.
 - The var file must have a top-level `environment = "<env>"` line (not nested or commented); a mismatched file is refused. The script also passes `-var environment=<env>` and ignores `TF_VAR_environment`.
-- The destroy is planned once (`plan -destroy -out`, mode 600) and that exact plan is applied. The script aborts before prompting unless the plan deletes exactly 5 resources, including `traderton-<env>-data`. It warns if `terraform state list` is not empty afterwards.
+- The destroy is planned once (`plan -destroy -out`, mode 600) and that exact plan is applied. The script aborts before prompting unless the plan deletes exactly 5 resources, including `traderton-<env>-data`; if the plan contains other resources (for example the S3 backup bucket) it lists their addresses and counts and aborts, and a backup bucket is never destroyed automatically (see [Backup bucket](#backup-bucket)). It warns if `terraform state list` is not empty afterwards.
 - A leftover `zz_destroy_override.tf` (interrupted run) makes both `destroy.sh` and `plan-apply.sh` refuse to run; check no destroy is active, then delete it. An explicit `--backend-env-file` must exist.
 - The Terraform workspace and the S3 state key are kept (empty), and DNS records are not touched. Re-create the environment with `bash plan-apply.sh --env <env>`.

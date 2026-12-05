@@ -22,3 +22,11 @@ site_hostname = "staging.traderton.com"
 
 # Persistent Postgres/Redis data volume size in GiB.
 data_volume_size_gb = 50
+# Create the S3 backup bucket traderton-<env>-backups and a backup-only IAM user (default true).
+# plan-apply.sh needs the AWS key in .env.terraform to be allowed to create buckets and IAM users.
+backup_bucket_enabled = true
+# Backups under traderton/<env>/ expire this many days after upload; noncurrent versions are removed one day later; min 1.
+backup_retention_days = 35
+# Backup bucket region. plan-apply.sh/destroy.sh pass TF_BACKEND_REGION (or BACKUP_AWS_REGION) as -var,
+# which wins over this value, so backups sit in the state bucket region unless overridden.
+backup_aws_region = "us-east-1"

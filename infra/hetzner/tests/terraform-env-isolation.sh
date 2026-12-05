@@ -78,16 +78,21 @@ case "$1" in
     planfile="${*: -1}"
     kind="$(sed -n 's/^kind=//p' "${planfile}")"; tf_env="$(sed -n 's/^env=//p' "${planfile}")"
     vol="${TF_MOCK_PLAN_VOLUME:-traderton-${tf_env}-data}"; count="${TF_MOCK_PLAN_COUNT:-5}"
+    # TF_MOCK_PLAN_EXTRA: comma-separated addresses of extra deletions (e.g. aws_s3_bucket.backups).
+    extras=(); [[ -z "${TF_MOCK_PLAN_EXTRA:-}" ]] || IFS=',' read -r -a extras <<< "${TF_MOCK_PLAN_EXTRA}"
+    total=$((count + ${#extras[@]}))
     if [[ "${kind}" != destroy ]]; then echo '{"resource_changes":[]}'; exit 0; fi
     if [[ "$2" == -json ]]; then
       printf '{"resource_changes":['
-      printf '{"mode":"managed","type":"hcloud_volume","change":{"actions":["delete"],"before":{"name":"%s"}}}' "${vol}"
-      for ((i = 1; i < count; i++)); do printf ',{"mode":"managed","type":"hcloud_thing","change":{"actions":["delete"],"before":{}}}'; done
+      printf '{"mode":"managed","type":"hcloud_volume","address":"hcloud_volume.data","change":{"actions":["delete"],"before":{"name":"%s"}}}' "${vol}"
+      for ((i = 1; i < count; i++)); do printf ',{"mode":"managed","type":"hcloud_thing","address":"hcloud_thing.n%s","change":{"actions":["delete"],"before":{}}}' "$i"; done
+      for addr in ${extras[@]+"${extras[@]}"}; do printf ',{"mode":"managed","type":"%s","address":"%s","change":{"actions":["delete"],"before":{}}}' "${addr%%.*}" "${addr}"; done
       printf ']}\n'
     else
       echo "  # hcloud_volume.data will be destroyed"
       echo "  - name = \"${vol}\" -> null"
-      echo "Plan: 0 to add, 0 to change, ${count} to destroy."
+      for addr in ${extras[@]+"${extras[@]}"}; do echo "  # ${addr} will be destroyed"; done
+      echo "Plan: 0 to add, 0 to change, ${total} to destroy."
     fi ;;
   state)
     need_init
@@ -185,6 +190,17 @@ check "new or reset environment: succeeds even with a remembered selection" [ "$
 check "new or reset environment: creates the workspace under the staging key" [ "$(cat "${TF_MOCK_STATE}/traderton_staging_terraform.tfstate.workspaces")" = "staging" ]
 check "new or reset environment: production key unchanged (no cross-keyed workspace)" [ "$(cat "${TF_MOCK_STATE}/traderton_production_terraform.tfstate.workspaces")" = "production" ]
 
+# Backup region rule: BACKUP_AWS_REGION > TF_BACKEND_REGION > none (var file/default).
+reset_state
+run_plan_apply --env staging --yes
+check "plan-apply: passes TF_BACKEND_REGION as -var backup_aws_region" calls_contain "plan -input=false -no-color -var-file=${MOCK_TF_DIR}/staging.tfvars -var backup_aws_region=eu-central-1 -out="
+reset_state
+BACKUP_AWS_REGION=us-west-2 run_plan_apply --env staging --yes
+check "plan-apply: BACKUP_AWS_REGION overrides TF_BACKEND_REGION" bash -c 'grep -Fq -- "-var backup_aws_region=us-west-2 " "$0" && ! grep -Fq -- "backup_aws_region=eu-central-1" "$0"' "${TF_MOCK_CALLS}"
+printf 'TF_BACKEND_BUCKET=test-bucket\n' > "${WORK}/no-region.env"
+reset_state
+env -u TF_BACKEND_REGION -u BACKUP_AWS_REGION -u TF_DATA_DIR PATH="${MOCK_BIN}:${PATH}" bash "${MOCK_TF_DIR}/plan-apply.sh" --env staging --yes --backend-env-file "${WORK}/no-region.env" </dev/null >/dev/null 2>&1
+check "plan-apply: no region set anywhere passes no -var (var file/default applies)" bash -c '! grep -Fq "backup_aws_region" "$0" && grep -Fq "plan -input=false" "$0"' "${TF_MOCK_CALLS}"
 run_destroy() {
   # run_destroy <stdin-text> <args...>
   local input="$1"; shift
@@ -278,7 +294,7 @@ check "staging --yes: succeeds" [ "${RUN_EXIT}" = 0 ]
 check "staging --yes: runs only in .terraform-envs/staging" calls_only_in ".terraform-envs/staging"
 check "staging --yes: first call is init of the staging key" bash -c 'grep -m1 "^tf\[" "$0" | grep -Fq "init -input=false -reconfigure -backend-config=bucket=test-bucket -backend-config=key=traderton/staging/terraform.tfstate"' "${TF_MOCK_CALLS}"
 check "staging --yes: never creates a workspace" bash -c '! grep -Fq "workspace new" "$0"' "${TF_MOCK_CALLS}"
-check "staging --yes: plan gets -destroy, -var-file=<abs> and -var environment=staging" calls_contain "plan -destroy -input=false -var-file=${ABS_STAGING_VARS} -var environment=staging -out=${MOCK_TF_DIR}/.terraform-envs/staging/destroy.tfplan"
+check "staging --yes: plan gets -destroy, -var-file=<abs>, -var environment=staging and the backup region from TF_BACKEND_REGION" calls_contain "plan -destroy -input=false -var-file=${ABS_STAGING_VARS} -var environment=staging -var backup_aws_region=eu-central-1 -out=${MOCK_TF_DIR}/.terraform-envs/staging/destroy.tfplan"
 check "staging --yes: applies the saved plan file (terraform rejects -var with a plan file)" calls_contain "apply -input=false ${MOCK_TF_DIR}/.terraform-envs/staging/destroy.tfplan"
 check "staging --yes: no direct 'terraform destroy'" bash -c '! grep -Eq "\] destroy " "$0"' "${TF_MOCK_CALLS}"
 check "staging --yes: destroy runs exactly once" [ "$(destroy_count)" = 1 ]
@@ -299,7 +315,7 @@ check "TF_VAR_environment=production never reaches terraform; -var pins the env"
 reset_state
 run_destroy "production
 traderton-production-data" --env production --var-file "${ABS_PROD_VARS}" --i-understand-this-is-production
-check "production: plan carries -var-file=<abs> and -var environment=production" calls_contain "plan -destroy -input=false -var-file=${ABS_PROD_VARS} -var environment=production -out="
+check "production: plan carries -var-file=<abs> and -var environment=production" calls_contain "plan -destroy -input=false -var-file=${ABS_PROD_VARS} -var environment=production -var backup_aws_region=eu-central-1 -out="
 check "production with ack and confirmations: destroys the production key" calls_contain "ran destroy key=traderton/production/terraform.tfstate workspace=production cwd=infra override=present planmode=600 plandir=production"
 check "production: runs only in .terraform-envs/production" calls_only_in ".terraform-envs/production"
 check "production: override removed" override_gone
@@ -319,6 +335,19 @@ check "plan with a different volume: clear message" grep -Fq 'not the expected o
 check "plan with a different volume: never applies" no_destroy_run
 check "plan with a different volume: override removed" override_gone
 check "plan with a different volume: plan file removed" plan_file_gone staging
+# The plan lists what it actually contains; a backup bucket gets its own refusal.
+reset_state
+TF_MOCK_PLAN_EXTRA=aws_s3_bucket.backups,aws_iam_user.backup run_destroy "" --env staging --yes
+check "plan with the backup bucket: aborts without apply" bash -c '[ "$1" != 0 ] && [ "$(grep -c "^ran destroy" "$2" || true)" = 0 ]' _ "${RUN_EXIT}" "${TF_MOCK_CALLS}"
+check "plan with the backup bucket: lists the actual addresses" bash -c 'grep -Fq "aws_s3_bucket.backups" <<<"$0" && grep -Fq "aws_iam_user.backup" <<<"$0" && grep -Fq "hcloud_volume.data" <<<"$0"' "${RUN_OUTPUT}"
+check "plan with the backup bucket: states the change count" grep -Fq 'contains 7 resource change(s)' <<<"${RUN_OUTPUT}"
+check "plan with the backup bucket: explains the bucket is never destroyed automatically" grep -Fq 'never destroys a backup bucket automatically' <<<"${RUN_OUTPUT}"
+check "plan with the backup bucket: tells the operator to empty and remove it deliberately" grep -Fq 'empty the bucket' <<<"${RUN_OUTPUT}"
+check "plan with the backup bucket: override removed" override_gone
+check "plan with the backup bucket: plan file removed" plan_file_gone staging
+reset_state
+TF_MOCK_PLAN_EXTRA=aws_iam_user.backup run_destroy "" --env staging --yes
+check "plan with a non-bucket extra: aborts and lists it, without the bucket message" bash -c '[ "$1" != 0 ] && grep -Fq "aws_iam_user.backup" <<<"$2" && ! grep -Fq "never destroys a backup bucket" <<<"$2"' _ "${RUN_EXIT}" "${RUN_OUTPUT}"
 reset_state
 TF_MOCK_PLAN_COUNT=6 run_destroy "" --env staging --yes
 check "plan with 6 deletions: aborts without apply" bash -c '[ "$1" != 0 ] && [ "$(grep -c "^ran destroy" "$2" || true)" = 0 ]' _ "${RUN_EXIT}" "${TF_MOCK_CALLS}"
@@ -335,6 +364,9 @@ reset_state
 DESTROY_PATH="${MOCK_BIN}:${NOJQ_BIN}" run_destroy "" --env staging --yes
 check "no jq: text check accepts the expected plan" [ "${RUN_EXIT}" = 0 ]
 check "no jq: used the text form of show" bash -c '! grep -Fq "show -json" "$0" && grep -Fq "] show -no-color" "$0"' "${TF_MOCK_CALLS}"
+reset_state
+DESTROY_PATH="${MOCK_BIN}:${NOJQ_BIN}" TF_MOCK_PLAN_EXTRA=aws_s3_bucket.backups run_destroy "" --env staging --yes
+check "no jq: a bucket in the plan is refused and listed" bash -c '[ "$1" != 0 ] && grep -Fq "aws_s3_bucket.backups" <<<"$2" && grep -Fq "never destroys a backup bucket automatically" <<<"$2"' _ "${RUN_EXIT}" "${RUN_OUTPUT}"
 reset_state
 DESTROY_PATH="${MOCK_BIN}:${NOJQ_BIN}" TF_MOCK_PLAN_VOLUME=traderton-other-data run_destroy "" --env staging --yes
 check "no jq: text check rejects a wrong volume" bash -c '[ "$1" != 0 ] && [ "$(grep -c "^ran destroy" "$2" || true)" = 0 ]' _ "${RUN_EXIT}" "${TF_MOCK_CALLS}"

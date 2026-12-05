@@ -95,6 +95,15 @@ for command_name in terraform jq; do
 done
 
 [[ -n "${TF_BACKEND_BUCKET:-}" ]] || { echo 'ERROR: TF_BACKEND_BUCKET is not set (source --backend-env-file or export it).' >&2; exit 1; }
+# Backup bucket region rule: BACKUP_AWS_REGION (explicit override) wins, else
+# TF_BACKEND_REGION (backups land beside the state bucket). The -var beats the
+# var file. With neither set, no -var is passed and the var file / default applies.
+REGION_ARGS=()
+if [[ -n "${BACKUP_AWS_REGION:-}" ]]; then
+  REGION_ARGS=(-var "backup_aws_region=${BACKUP_AWS_REGION}")
+elif [[ -n "${TF_BACKEND_REGION:-}" ]]; then
+  REGION_ARGS=(-var "backup_aws_region=${TF_BACKEND_REGION}")
+fi
 TF_BACKEND_REGION="${TF_BACKEND_REGION:-us-east-1}"
 
 # Initialize the S3 backend first (creates the `default` workspace state), then
@@ -116,7 +125,7 @@ terraform workspace select "$ENVIRONMENT" 2>/dev/null || terraform workspace new
 echo ""
 echo "==> [${ENVIRONMENT}] Running terraform plan..."
 PLAN_FILE="/tmp/traderton-${ENVIRONMENT}.tfplan"
-terraform plan -input=false -no-color -var-file="$VAR_FILE" -out="$PLAN_FILE"
+terraform plan -input=false -no-color -var-file="$VAR_FILE" ${REGION_ARGS[@]+"${REGION_ARGS[@]}"} -out="$PLAN_FILE"
 
 # ─── DELETE warning — bold, non-blocking (the only retained guard) ───────────
 plan_json="$(mktemp)"
