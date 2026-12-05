@@ -37,43 +37,54 @@ resolve_traderton_env() {
   export TRADERTON_ENV="$env"
 }
 
-# read_restic_repository <env-file> — prints RESTIC_REPOSITORY exactly as the
+# read_backup_setting <env-file> <NAME> — prints one setting exactly as the
 # backup scripts will see it: by SOURCING the (already ownership/mode-checked)
 # file in a subshell, never by sed. Deploy time and run time (backup.sh sources
 # the same file) therefore cannot disagree, even if a later line reassigns it.
-read_restic_repository() {
-  ( set +u; source "$1" >/dev/null 2>&1 || exit 1; printf '%s' "${RESTIC_REPOSITORY:-}" )
+# NAME must be a plain identifier. Prints nothing if unset.
+read_backup_setting() {
+  [[ "$2" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1
+  ( set +u; source "$1" >/dev/null 2>&1 || exit 1; printf '%s' "${!2:-}" )
 }
-
-# assert_repository_for_env <env> <restic-repository> — one restic repository
-# prefix per environment. Fails closed (return 1, message on stderr) unless the
-# repository, compared case-insensitively with trailing slashes stripped, ends
-# with /<env> and has no path segment naming the other environment. Messages
-# never include the repository value (it may embed credentials).
-assert_repository_for_env() {
-  local env=$1 repository=${2:-} other normalized segment
+read_backup_s3_uri() { read_backup_setting "$1" BACKUP_S3_URI; }
+# assert_backup_uri_for_env <env> <s3-uri> — one S3 prefix per environment.
+# Fails closed (return 1, message on stderr) unless the URI starts with a
+# lowercase s3://, has a non-empty bucket, has no empty path segments (//) and
+# at most one trailing slash, and, compared case-insensitively, ends with
+# /<env> and has no segment (bucket name included) naming the other
+# environment. Messages never include the URI value.
+assert_backup_uri_for_env() {
+  local env=$1 uri=${2:-} other rest segment
   case "$env" in
     staging) other=production;;
     production) other=staging;;
     *) echo "Unsupported Traderton environment '${env}' (expected staging or production)" >&2; return 1;;
   esac
-  if [[ -z "$repository" ]]; then
-    echo 'Missing RESTIC_REPOSITORY in .env.backup' >&2
+  if [[ -z "$uri" ]]; then
+    echo 'Missing BACKUP_S3_URI in .env.backup' >&2
     return 1
   fi
-  normalized=${repository,,}
-  while [[ "$normalized" == */ ]]; do normalized=${normalized%/}; done
-  # Treat ':' like '/' so "s3:production" style prefixes are caught too.
+  if [[ "$uri" != s3://?* ]]; then
+    echo 'BACKUP_S3_URI must start with lowercase s3://<bucket>/' >&2
+    return 1
+  fi
+  rest=${uri#s3://}
+  rest=${rest%/}   # a single trailing slash is accepted
+  if [[ "$rest" == /* || "$rest" == */ || "$rest" == *//* ]]; then
+    echo 'BACKUP_S3_URI must have a bucket, no empty path segments (//) and at most one trailing slash' >&2
+    return 1
+  fi
+  rest=${rest,,}
   local -a segments
-  IFS='/' read -r -a segments <<< "${normalized//:/\/}"
+  IFS='/' read -r -a segments <<< "$rest"
   for segment in "${segments[@]}"; do
     if [[ "$segment" == "$other" ]]; then
-      echo "RESTIC_REPOSITORY references '${other}' but this is the ${env} environment; use one restic repository prefix per environment" >&2
+      echo "BACKUP_S3_URI references '${other}' but this is the ${env} environment; use one S3 prefix per environment" >&2
       return 1
     fi
   done
-  if [[ "$normalized" != */"$env" ]]; then
-    echo "RESTIC_REPOSITORY must end with /${env} (one restic repository prefix per environment)" >&2
+  if [[ "$rest" != */"$env" ]]; then
+    echo "BACKUP_S3_URI must end with /${env} (one S3 prefix per environment)" >&2
     return 1
   fi
 }

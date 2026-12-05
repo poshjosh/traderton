@@ -58,16 +58,16 @@ done
 # default may set — resolve it only now that argument parsing is complete.
 ENV_FILE="${ENV_FILE_OVERRIDE:-${PWD}/.env.${TRADERTON_ENV}}"
 # Per-env backup file only: a single shared .env.backup can silently point one
-# env's backups at the other env's restic repository. Production never falls
+# env's backups at the other env's S3 prefix. Production never falls
 # back; staging keeps the shared file as a loudly-warned deprecated fallback
-# (the on-host deploy still requires its RESTIC_REPOSITORY to end in /<env>).
+# (the on-host deploy still requires its BACKUP_S3_URI to end in /<env>).
 BACKUP_ENV_FILE="${PWD}/.env.backup.${TRADERTON_ENV}"
 if [[ ! -f "$BACKUP_ENV_FILE" ]]; then
   if [[ "$TRADERTON_ENV" == production ]]; then
-    echo "ERROR: ${BACKUP_ENV_FILE} not found. Create .env.backup.production from .env.backup.environment.example (RESTIC_REPOSITORY must end in /production); the shared .env.backup is never used for production." >&2
+    echo "ERROR: ${BACKUP_ENV_FILE} not found. Create .env.backup.production from .env.backup.environment.example (BACKUP_S3_URI must end in /production); the shared .env.backup is never used for production." >&2
     exit 1
   elif [[ -f "${PWD}/.env.backup" ]]; then
-    echo "WARNING: DEPRECATED: ${BACKUP_ENV_FILE} not found; falling back to the shared .env.backup. Its RESTIC_REPOSITORY must end in /${TRADERTON_ENV}. Rename it to .env.backup.${TRADERTON_ENV}." >&2
+    echo "WARNING: DEPRECATED: ${BACKUP_ENV_FILE} not found; falling back to the shared .env.backup. Its BACKUP_S3_URI must end in /${TRADERTON_ENV}. Rename it to .env.backup.${TRADERTON_ENV}." >&2
     BACKUP_ENV_FILE="${PWD}/.env.backup"
   fi
 fi

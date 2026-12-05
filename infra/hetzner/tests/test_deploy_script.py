@@ -54,7 +54,7 @@ class DeployScriptBackupEnvTests(unittest.TestCase):
         return lines[0] if lines else None
 
     def test_production_without_its_own_backup_file_fails_even_if_a_shared_one_exists(self):
-        (self.tree / ".env.backup").write_text("RESTIC_REPOSITORY=s3:x/traderton/staging\n")
+        (self.tree / ".env.backup").write_text("BACKUP_S3_URI=s3://x/traderton/staging\n")
         result = self.deploy("production")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".env.backup.production", result.stderr)
@@ -62,23 +62,23 @@ class DeployScriptBackupEnvTests(unittest.TestCase):
         self.assertEqual(self.calls.read_text(), "")
 
     def test_production_uploads_its_own_backup_file(self):
-        (self.tree / ".env.backup.production").write_text("RESTIC_REPOSITORY=s3:x/traderton/production\n")
-        (self.tree / ".env.backup").write_text("RESTIC_REPOSITORY=s3:x/traderton/staging\n")
+        (self.tree / ".env.backup.production").write_text("BACKUP_S3_URI=s3://x/traderton/production\n")
+        (self.tree / ".env.backup").write_text("BACKUP_S3_URI=s3://x/traderton/staging\n")
         result = self.deploy("production")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("WARNING: DEPRECATED", result.stderr)
         self.assertIn(f"{self.tree}/.env.backup.production root@203.0.113.7:", self.backup_upload("production"))
 
     def test_staging_falls_back_to_the_shared_file_with_a_loud_warning(self):
-        (self.tree / ".env.backup").write_text("RESTIC_REPOSITORY=s3:x/traderton/staging\n")
+        (self.tree / ".env.backup").write_text("BACKUP_S3_URI=s3://x/traderton/staging\n")
         result = self.deploy("staging")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("WARNING: DEPRECATED", result.stderr)
         self.assertIn(f"{self.tree}/.env.backup root@203.0.113.7:", self.backup_upload("staging"))
 
     def test_staging_prefers_its_own_backup_file_without_warning(self):
-        (self.tree / ".env.backup.staging").write_text("RESTIC_REPOSITORY=s3:x/traderton/staging\n")
-        (self.tree / ".env.backup").write_text("RESTIC_REPOSITORY=s3:x/traderton/production\n")
+        (self.tree / ".env.backup.staging").write_text("BACKUP_S3_URI=s3://x/traderton/staging\n")
+        (self.tree / ".env.backup").write_text("BACKUP_S3_URI=s3://x/traderton/production\n")
         result = self.deploy("staging")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("DEPRECATED", result.stderr)

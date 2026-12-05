@@ -36,7 +36,16 @@ if grep -Eq 'BACKUP_ALERT_WEBHOOK_URL|curl[[:space:]]+.*hook|Content-Type: appli
   exit 1
 fi
 grep -Fq 'ALERT_TO' .env.backup.example
-grep -Fq 'RESTIC_REPOSITORY' .env.backup.environment.example
+grep -Fq 'BACKUP_S3_URI' .env.backup.environment.example
+# Backups use AWS S3 only: no restic anywhere except the immutable cloud-init template.
+if grep -rIil restic --exclude=cloud-init.sh.tftpl --exclude-dir=tests --exclude-dir=.terraform --exclude-dir=.terraform-envs --exclude-dir=docs . .env.backup.example .env.backup.environment.example; then
+  echo 'restic must not appear in infra/hetzner scripts, units or env examples' >&2
+  exit 1
+fi
+if grep -Iil restic tests/*.py; then
+  echo 'restic must not appear in infra/hetzner tests' >&2
+  exit 1
+fi
 # Backup scripts and unit templates are env-agnostic: the env comes from the host
 # marker (backup-env.sh) or the @ENV@ placeholder, never from a hard-coded name.
 backup_templates=(traderton-data.service traderton-backup.service traderton-backup-alert.service traderton-backup-health.service traderton-backup.timer traderton-backup-health.timer)

@@ -25,7 +25,7 @@ class FirewallProxyTests(unittest.TestCase):
         path.write_text("#!/usr/bin/env bash\n" + body)
         path.chmod(0o700)
 
-    def install_deploy_script(self, backup_repository="s3:https://backup.test/traderton/staging"):
+    def install_deploy_script(self, backup_repository="s3://backup.test/traderton/staging"):
         """Write a copy of deploy-on-host.sh whose host paths point into the temp dir."""
         etc = self.directory / "etc"
         etc.mkdir(exist_ok=True)
@@ -36,8 +36,10 @@ class FirewallProxyTests(unittest.TestCase):
             "/etc/traderton-${env}/", f"{etc}/").replace(
             "/etc/systemd/system", str(systemd))
         (self.directory / "deploy.sh").write_text(deploy)
-        (self.directory / ".env.backup").write_text(f"RESTIC_REPOSITORY={backup_repository}\n")
+        (self.directory / ".env.backup").write_text(f"BACKUP_S3_URI={backup_repository}\n")
         (self.directory / "Caddyfile.staging").write_text("")
+        # Never reach a real docker (the deploy pulls the aws-cli image); tests may re-mock it.
+        self.mock("docker", "exit 0\n")
         # Only the sourced helper functions are used here, not host resolution.
         shutil.copy(ROOT / "backup-env.sh", self.directory / "backup-env.sh")
         for name in ("traderton-data.service", "traderton-backup.service", "traderton-backup-alert.service",
@@ -229,15 +231,15 @@ class FirewallProxyTests(unittest.TestCase):
         self.assertIn("/opt/traderton/staging/", (installed / "traderton-backup.service").read_text())
 
     def test_deploy_rejects_repositories_not_ending_in_the_env_before_rendering(self):
-        for repository in ("s3:https://backup.test/traderton", "s3:https://backup.test/traderton/staging-old",
-                           "s3:https://backup.test/traderton/production"):
+        for repository in ("https://backup.test/traderton/staging", "s3://backup.test/traderton/staging-old",
+                           "s3://backup.test/traderton/production"):
             with self.subTest(repository=repository):
                 self.setUp()
                 self.prepare_render_deploy()
-                (self.directory / ".env.backup").write_text(f"RESTIC_REPOSITORY={repository}\n")
+                (self.directory / ".env.backup").write_text(f"BACKUP_S3_URI={repository}\n")
                 result = self.run_render_deploy()
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("RESTIC_REPOSITORY", result.stderr)
+                self.assertIn("BACKUP_S3_URI", result.stderr)
                 self.assertNotIn(repository, result.stderr)
                 self.assertEqual(list((self.directory / "systemd").glob("*")), [])
 

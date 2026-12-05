@@ -8,9 +8,9 @@ resolve_traderton_env || exit 1
 set -a
 source .env.backup
 set +a
-for key in RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+for key in BACKUP_S3_URI AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION; do
   [[ -n "${!key:-}" ]] || { echo "Missing backup credential $key" >&2; exit 1; }
 done
-# Fail closed if this host's repository is not this env's own prefix (/<env>).
-assert_repository_for_env "$TRADERTON_ENV" "$RESTIC_REPOSITORY" || exit 1
+# Fail closed if this host's S3 prefix is not this env's own (/<env>).
+assert_backup_uri_for_env "$TRADERTON_ENV" "$BACKUP_S3_URI" || exit 1
 bash ./backup-job.sh

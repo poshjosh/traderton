@@ -29,14 +29,21 @@ done
 
 # Backups are part of every deploy: refuse to install and enable timers that
 # cannot work. .env.backup must be root-owned mode 600 and must name this
-# environment's own restic repository (must end with /<env>).
+# environment's own S3 prefix (BACKUP_S3_URI must end with /<env>).
 [[ -f .env.backup && $(stat -c %a .env.backup) == 600 && $(stat -c %u .env.backup) == 0 ]] || { echo "Provide root-owned .env.backup (mode 600) for the ${env} backups; upload it with scripts/deploy.sh (local .env.backup.${env})" >&2; exit 1; }
 # Same validation as backup.sh at run time, and the same read: the file is
-# sourced in a subshell (read_restic_repository), not sed-parsed.
+# sourced in a subshell (read_backup_s3_uri), not sed-parsed.
 source ./backup-env.sh
-restic_repository=$(read_restic_repository .env.backup) || { echo 'Could not read .env.backup' >&2; exit 1; }
-assert_repository_for_env "$env" "$restic_repository" || exit 1
-unset restic_repository
+backup_s3_uri=$(read_backup_s3_uri .env.backup) || { echo 'Could not read .env.backup' >&2; exit 1; }
+assert_backup_uri_for_env "$env" "$backup_s3_uri" || exit 1
+unset backup_s3_uri
+# Fail the deploy now, before any unit is installed, if the pinned aws-cli
+# image (same variable and default as backup-job.sh) cannot be pulled: the
+# backup timers would otherwise fail at 02:00. The image reference is not a secret.
+backup_aws_cli_image=$(read_backup_setting .env.backup BACKUP_AWS_CLI_IMAGE) || { echo 'Could not read .env.backup' >&2; exit 1; }
+backup_aws_cli_image=${backup_aws_cli_image:-amazon/aws-cli:2.32.29}
+docker pull "$backup_aws_cli_image" >/dev/null || { echo "Could not pull the backup aws-cli image '${backup_aws_cli_image}'; refusing to deploy before installing any unit" >&2; exit 1; }
+unset backup_aws_cli_image
 # Materialize the fixed-name files compose.yaml expects (./.env, ./Caddyfile)
 # from the uploaded per-env files. A copy, not a symlink, so the materialized
 # files survive even if the source is later removed. chmod 600 is applied to
