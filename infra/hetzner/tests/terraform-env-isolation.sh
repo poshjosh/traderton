@@ -21,8 +21,11 @@ MOCK_BIN="${WORK}/bin"
 export TF_MOCK_STATE="${WORK}/s3"
 export TF_MOCK_CALLS="${WORK}/terraform-calls"
 mkdir -p "${MOCK_TF_DIR}" "${MOCK_BIN}"
+mkdir -p "${MOCK_TF_DIR}/scripts"
 cp "${HETZNER_DIR}/plan-apply.sh" "${MOCK_TF_DIR}/"
-: > "${MOCK_TF_DIR}/staging.tfvars"
+cp "${HETZNER_DIR}/scripts/destroy.sh" "${MOCK_TF_DIR}/scripts/"
+printf 'environment = "staging"\n' > "${MOCK_TF_DIR}/staging.tfvars"
+printf 'environment = "production" # prod\n' > "${MOCK_TF_DIR}/production.tfvars"
 : > "${WORK}/ssh-key"
 # The backend env file must not be able to reintroduce a workspace override.
 printf 'TF_BACKEND_BUCKET=test-bucket\nTF_BACKEND_REGION=eu-central-1\nTF_WORKSPACE=production\n' > "${MOCK_TF_DIR}/.env.terraform"
@@ -51,6 +54,7 @@ case "$1" in
       new)
         echo "$3" >> "$(ws_file "${key}")"
         printf '%s' "$3" > "${data_dir}/environment" ;;
+      show) echo "${selected}" ;;
     esac ;;
   output)
     need_init
@@ -59,6 +63,10 @@ case "$1" in
   plan)
     need_init
     echo "ran plan key=${key} workspace=${selected}" >> "${TF_MOCK_CALLS}" ;;
+  destroy)
+    need_init
+    echo "ran destroy key=${key} workspace=${selected} cwd=$(basename "$PWD") override=$([[ -f zz_destroy_override.tf ]] && echo present || echo absent)" >> "${TF_MOCK_CALLS}"
+    [[ -z "${TF_MOCK_FAIL_DESTROY:-}" ]] || { echo "Error: destroy failed" >&2; exit 1; } ;;
   show) echo '{"resource_changes":[]}' ;;
   apply)
     need_init
@@ -145,6 +153,93 @@ run_plan_apply --env staging --yes
 check "new or reset environment: succeeds even with a remembered selection" [ "${RUN_EXIT}" = 0 ]
 check "new or reset environment: creates the workspace under the staging key" [ "$(cat "${TF_MOCK_STATE}/traderton_staging_terraform.tfstate.workspaces")" = "staging" ]
 check "new or reset environment: production key unchanged (no cross-keyed workspace)" [ "$(cat "${TF_MOCK_STATE}/traderton_production_terraform.tfstate.workspaces")" = "production" ]
+
+run_destroy() {
+  # run_destroy <stdin-text> <args...>
+  local input="$1"; shift
+  RUN_EXIT=0
+  RUN_OUTPUT="$(env -u TF_DATA_DIR -u TF_BACKEND_DYNAMODB_TABLE \
+    PATH="${MOCK_BIN}:${PATH}" TF_WORKSPACE=production TF_CLI_ARGS=-lock=false \
+    bash "${MOCK_TF_DIR}/scripts/destroy.sh" "$@" <<<"${input}" 2>&1)" || RUN_EXIT=$?
+}
+no_tf_calls() { [[ ! -s "${TF_MOCK_CALLS}" ]]; }
+destroy_count() { grep -c '^ran destroy' "${TF_MOCK_CALLS}" || true; }
+override_gone() { [[ ! -e "${MOCK_TF_DIR}/zz_destroy_override.tf" ]]; }
+
+echo "destroy.sh"
+reset_state
+run_destroy "" --help
+check "--help works without --env" [ "${RUN_EXIT}" = 0 ]
+run_destroy "" 
+check "no --env: fails" [ "${RUN_EXIT}" != 0 ]
+check "no --env: zero terraform calls" no_tf_calls
+run_destroy "" --env qa --yes
+check "invalid --env: fails with zero terraform calls" bash -c '[ "$1" != 0 ] && [ ! -s "$2" ]' _ "${RUN_EXIT}" "${TF_MOCK_CALLS}"
+
+run_destroy "production
+traderton-production-data" --env production
+check "production without ack: refuses" [ "${RUN_EXIT}" != 0 ]
+check "production without ack: zero terraform calls" no_tf_calls
+run_destroy "" --env production --yes --i-understand-this-is-production
+check "production with --yes: refuses" [ "${RUN_EXIT}" != 0 ]
+check "production with --yes: zero terraform calls" no_tf_calls
+run_destroy "" --env production --var-file staging.tfvars --i-understand-this-is-production
+check "wrong var-file environment: refused" [ "${RUN_EXIT}" != 0 ]
+check "wrong var-file environment: zero terraform calls" no_tf_calls
+run_destroy "" --env staging --var-file production.tfvars --yes
+check "staging with production var-file: refused" [ "${RUN_EXIT}" != 0 ]
+run_destroy "" --env staging --var-file missing.tfvars --yes
+check "missing var-file: refused" [ "${RUN_EXIT}" != 0 ]
+
+reset_state
+run_destroy "" --env staging --yes
+check "staging --yes: succeeds" [ "${RUN_EXIT}" = 0 ]
+check "staging --yes: runs only in .terraform-envs/staging" calls_only_in ".terraform-envs/staging"
+check "staging --yes: first call is init of the staging key" bash -c 'grep -m1 "^tf\[" "$0" | grep -Fq "init -input=false -reconfigure -backend-config=bucket=test-bucket -backend-config=key=traderton/staging/terraform.tfstate"' "${TF_MOCK_CALLS}"
+check "staging --yes: never creates a workspace" bash -c '! grep -Fq "workspace new" "$0"' "${TF_MOCK_CALLS}"
+check "staging --yes: destroy runs exactly once" [ "$(destroy_count)" = 1 ]
+check "staging --yes: destroy ran with the override present" calls_contain "ran destroy key=traderton/staging/terraform.tfstate workspace=staging cwd=infra override=present"
+check "staging --yes: override removed afterwards" override_gone
+check "staging --yes: previews with plan -destroy" calls_contain "plan -destroy"
+check "staging --yes: TF_WORKSPACE/TF_CLI_ARGS (shell or backend file) never reach terraform" bash -c '! grep -q LEAK "$0"' "${TF_MOCK_CALLS}"
+check "staging --yes: workspace and state key are kept" [ "$(cat "${TF_MOCK_STATE}/traderton_staging_terraform.tfstate.workspaces")" = "staging" ]
+check "staging --yes: shared .terraform/ is left untouched" [ "$(cat "${MOCK_TF_DIR}/.terraform/environment")" = "production" ]
+check "staging --yes: production key never initialised" bash -c '! grep -Fq "traderton/production" "$0"' "${TF_MOCK_CALLS}"
+
+reset_state
+TF_MOCK_FAIL_DESTROY=1 run_destroy "" --env staging --yes
+check "failing destroy: exits non-zero" [ "${RUN_EXIT}" != 0 ]
+check "failing destroy: override still removed" override_gone
+
+reset_state
+: > "${TF_MOCK_STATE}/traderton_staging_terraform.tfstate.workspaces"
+run_destroy "" --env staging --yes
+check "missing workspace: exits non-zero" [ "${RUN_EXIT}" != 0 ]
+check "missing workspace: says nothing to destroy" grep -Fq 'Nothing to destroy' <<<"${RUN_OUTPUT}"
+check "missing workspace: never calls destroy" [ "$(destroy_count)" = 0 ]
+check "missing workspace: never creates it" bash -c '! grep -Fq "workspace new" "$0"' "${TF_MOCK_CALLS}"
+check "missing workspace: no override left" override_gone
+
+reset_state
+run_destroy "staging
+wrong-volume" --env staging
+check "wrong volume name: aborts without destroy" bash -c '[ "$1" != 0 ] && [ "$(grep -c "^ran destroy" "$2" || true)" = 0 ]' _ "${RUN_EXIT}" "${TF_MOCK_CALLS}"
+check "wrong volume name: override removed" override_gone
+reset_state
+run_destroy "production" --env staging
+check "wrong env confirmation: aborts without destroy" bash -c '[ "$1" != 0 ] && [ "$(grep -c "^ran destroy" "$2" || true)" = 0 ]' _ "${RUN_EXIT}" "${TF_MOCK_CALLS}"
+
+reset_state
+run_destroy "staging
+traderton-staging-data" --env staging
+check "correct confirmations: destroys once" bash -c '[ "$1" = 0 ] && [ "$(grep -c "^ran destroy" "$2")" = 1 ]' _ "${RUN_EXIT}" "${TF_MOCK_CALLS}"
+
+reset_state
+run_destroy "production
+traderton-production-data" --env production --i-understand-this-is-production
+check "production with ack and confirmations: destroys the production key" calls_contain "ran destroy key=traderton/production/terraform.tfstate workspace=production cwd=infra override=present"
+check "production: runs only in .terraform-envs/production" calls_only_in ".terraform-envs/production"
+check "production: override removed" override_gone
 
 if [[ "${FAILED}" != 0 ]]; then
   echo "Terraform env isolation tests FAILED" >&2

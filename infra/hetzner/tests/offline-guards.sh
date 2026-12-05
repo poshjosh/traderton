@@ -115,9 +115,18 @@ if awk '/RUNTIME_FILES=\(/{f=1} f{print} f&&/\)/{exit}' scripts/deploy.sh | grep
   echo 'Deploy helper must not upload Terraform state, tfvars, or real env files' >&2
   exit 1
 fi
-for script in deploy-on-host.sh scripts/deploy.sh scripts/_ssh_opts.sh backup-env.sh backup.sh backup-job.sh backup-alert.sh backup-health.sh check-backup-success.sh plan-apply.sh mount-data.sh cloud-init.sh.tftpl tests/terraform-env-isolation.sh; do
+for script in deploy-on-host.sh scripts/deploy.sh scripts/_ssh_opts.sh backup-env.sh backup.sh backup-job.sh backup-alert.sh backup-health.sh check-backup-success.sh plan-apply.sh mount-data.sh cloud-init.sh.tftpl tests/terraform-env-isolation.sh scripts/destroy.sh; do
   bash -n "$script"
 done
+
+# destroy.sh: select-only workspace handling, scoped prevent_destroy lift, production ack.
+grep -Fq 'workspace select' scripts/destroy.sh
+if grep -Fq 'workspace new' scripts/destroy.sh; then
+  echo 'destroy.sh must never create a workspace' >&2
+  exit 1
+fi
+grep -Fq 'prevent_destroy = false' scripts/destroy.sh
+grep -Fq -- '--i-understand-this-is-production' scripts/destroy.sh
 
 # deploy-on-host.sh must wire the public site image + service alongside the
 # boundary (same SHA-tag model, pulled and brought up, caddy depends on it).

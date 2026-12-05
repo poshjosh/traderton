@@ -227,3 +227,18 @@ Optional live boundary test (staging only):
 ```sh
 scripts/shell/tests/run-live-boundary.sh --env-file infra/hetzner/.env.staging
 ```
+
+## Teardown
+
+Destroy one environment (server, firewall, SSH key, data volume and attachment):
+
+```sh
+# from infra/hetzner; --env is required, there is no default
+bash scripts/destroy.sh --env staging --var-file staging.tfvars --backend-env-file .env.terraform
+```
+
+- Nothing needs to be stopped on the traderton side first. Terraform deletes the VM and its containers with it.
+- The data volume `traderton-<env>-data` (Postgres and Redis) is **deleted permanently**. Take and verify a backup first if you need the data.
+- The script asks you to type the env name and then the volume name. `--yes` skips both and works for staging only. Production needs `--i-understand-this-is-production` and always prompts.
+- The var file must contain `environment = "<env>"`; a mismatched file is refused.
+- The Terraform workspace and the S3 state key are kept (empty), and DNS records are not touched. Re-create the environment with `bash plan-apply.sh --env <env>`.

@@ -6,5 +6,6 @@
 *.tfvars.json
 *.tfplan
 backend.hcl
+zz_destroy_override.tf
 __pycache__/
 *.pyc
