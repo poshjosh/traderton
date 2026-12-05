@@ -69,7 +69,7 @@ docker exec traderton-restore-scratch psql -U postgres -d traderton -c '\dt'
 docker exec traderton-restore-scratch psql -U postgres -d traderton -c 'select count(*) from <table>'
 ```
 
-Compare a table or two with the live database (`docker compose --env-file .env.<env> exec -T postgres psql -U traderton -d traderton -c 'select count(*) from <table>'`). Counts should match, allowing for rows written since the backup.
+Compare a table or two with the live database (`docker exec -i $(docker ps -q --filter label=com.docker.compose.service=postgres --filter status=running) psql -U traderton -d traderton -c 'select count(*) from <table>'` (plain docker: `docker compose` needs `BOUNDARY_IMAGE`, `SITE_IMAGE` and `DATABASE_URL` exported, which only `deploy-on-host.sh` does)). Counts should match, allowing for rows written since the backup.
 
 ## 5. Clean up
 

@@ -123,18 +123,24 @@ class BackupAlertTests(unittest.TestCase):
                                  "MOCK_TEMP_DIR": str(self.directory / "dump")})
         self.mock("mountpoint", "exit 0\n")
         self.mock("mktemp", 'mkdir -p "$MOCK_TEMP_DIR"; printf "%s\\n" "$MOCK_TEMP_DIR"\n')
-    def mock_docker(self, calls, upload_exit=0, head_size=None):
-        """Stub docker: compose exec/cp produce non-empty files; `run` is the aws-cli image.
+    def mock_docker(self, calls, upload_exit=0, head_size=None, ids=None, pg_exit=0):
+        """Stub docker: `ps` lists container ids per service, exec/cp produce non-empty files;
+        `run` is the aws-cli image. `ids` maps service -> list of ids (default one each).
         head_size=None echoes the real local size of the object being verified."""
         size = 'wc -c < "$MOCK_TEMP_DIR/${key##*/}" | tr -d " "' if head_size is None else f"echo {head_size}"
+        ids = ids or {"postgres": ["pg1"], "redis": ["rd1"]}
+        ps_cases = "".join(f'  *"service={svc} "*) printf "%s\\n" {" ".join(found)};;\n' for svc, found in ids.items()
+                           if found)
         self.mock("docker", f'''printf "docker %s\\n" "$*" >> "{calls}"
-if [[ "$1" == compose ]]; then
-  case " $* " in
-    *" cp "*) printf rdb > "${{@: -1}}";;
-    *" pg_dump "*) printf dump;;
-  esac
-  exit 0
-fi
+case "$1" in
+  compose) echo "docker compose must not be used" >&2; exit 99;;
+  ps) case " $* " in
+{ps_cases}  esac; exit 0;;
+  cp) printf rdb > "${{@: -1}}"; exit 0;;
+  exec) case " $* " in
+    *" pg_dump "*) [[ {pg_exit} == 0 ]] && printf dump; exit {pg_exit};;
+  esac; exit 0;;
+esac
 case " $* " in
   *" s3 cp "*) exit {upload_exit};;
   *" head-object "*) key=""; prev=""; for arg in "$@"; do [[ "$prev" == --key ]] && key=$arg; prev=$arg; done; {size};;
@@ -169,10 +175,12 @@ esac
                 text = calls.read_text()
                 lines = text.splitlines()
                 other = "production" if env == "staging" else "staging"
-                compose = [line for line in lines if line.startswith("docker compose")]
-                self.assertEqual(len(compose), 3)
-                for line in compose:
-                    self.assertIn(f"--env-file .env.{env} ", line)
+                self.assertEqual([line for line in lines if line.startswith("docker compose")], [])
+                self.assertIn("docker ps -q --filter label=com.docker.compose.service=postgres --filter status=running", lines)
+                self.assertIn("docker ps -q --filter label=com.docker.compose.service=redis --filter status=running", lines)
+                self.assertIn("docker exec -i pg1 pg_dump -U traderton -d traderton -Fc", lines)
+                self.assertIn("docker exec rd1 redis-cli --rdb /data/backup.rdb", lines)
+                self.assertIn(f"docker cp rd1:/data/backup.rdb {self.directory / 'dump'}/redis.rdb", lines)
                 pin = "amazon/aws-cli:2.32.29"
                 runs = [line for line in lines if line.startswith("docker run")]
                 uploads = [line for line in runs if " s3 cp " in line]
@@ -228,11 +236,39 @@ esac
         self.prepare_job("staging")
         calls = self.directory / "calls.log"
         self.mock_docker(calls)
-        self.mock("docker", f'printf "docker %s\\n" "$*" >> "{calls}"\nexit 0\n')
+        self.mock("docker", f'printf "docker %s\\n" "$*" >> "{calls}"\n[[ "$1" == ps ]] && echo abc\nexit 0\n')
         self.mock("touch", f'printf "touch %s\\n" "$*" >> "{calls}"\n')
         self.assertNotEqual(self.run_script(self.directory / "backup-job.sh").returncode, 0)
         self.assertNotIn(" s3 ", calls.read_text())
         self.assertNotIn("backup-last-success", calls.read_text())
+    def test_pg_dump_failure_means_no_upload_and_no_marker(self):
+        self.prepare_job("staging")
+        calls = self.directory / "calls.log"
+        self.mock_docker(calls, pg_exit=1)
+        self.mock("touch", f'printf "touch %s\\n" "$*" >> "{calls}"\n')
+        self.assertNotEqual(self.run_script(self.directory / "backup-job.sh").returncode, 0)
+        text = calls.read_text()
+        self.assertNotIn(" s3 ", text)
+        self.assertNotIn("backup-last-success", text)
+    def test_zero_or_two_running_containers_fail_clearly_before_dumping(self):
+        cases = {("postgres", 0): {"postgres": [], "redis": ["rd1"]}, ("postgres", 2): {"postgres": ["a", "b"], "redis": ["rd1"]},
+                 ("redis", 0): {"postgres": ["pg1"], "redis": []}, ("redis", 2): {"postgres": ["pg1"], "redis": ["a", "b"]}}
+        for (service, count), ids in cases.items():
+            with self.subTest(service=service, count=count):
+                self.setUp()
+                self.prepare_job("staging")
+                calls = self.directory / "calls.log"
+                self.mock_docker(calls, ids=ids)
+                self.mock("touch", f'printf "touch %s\\n" "$*" >> "{calls}"\n')
+                result = self.run_script(self.directory / "backup-job.sh")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"Expected exactly one running {service} container, found {count}", result.stderr)
+                text = calls.read_text()
+                self.assertNotIn("docker exec", text)
+                self.assertNotIn(" s3 ", text)
+                self.assertNotIn("backup-last-success", text)
+    def test_backup_job_never_calls_docker_compose(self):
+        self.assertNotRegex((ROOT / "backup-job.sh").read_text(), r"docker\s+compose")
     def test_job_requires_the_s3_settings(self):
         for key in ("BACKUP_S3_URI", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION"):
             with self.subTest(key=key):

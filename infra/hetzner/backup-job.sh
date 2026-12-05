@@ -13,9 +13,21 @@ mountpoint -q /srv/traderton
 aws_cli_image=${BACKUP_AWS_CLI_IMAGE:-amazon/aws-cli:2.32.29}
 temporary_dir=$(mktemp -d /srv/traderton/backup.XXXXXXXX)
 trap 'rm -rf -- "$temporary_dir"' EXIT
-docker compose --env-file .env.${TRADERTON_ENV} exec -T postgres pg_dump -U traderton -d traderton -Fc > "$temporary_dir/postgres.dump"
-docker compose --env-file .env.${TRADERTON_ENV} exec -T redis redis-cli --rdb /data/backup.rdb > /dev/null
-docker compose --env-file .env.${TRADERTON_ENV} cp redis:/data/backup.rdb "$temporary_dir/redis.rdb" > /dev/null
+# Plain docker only: compose interpolates the whole file, and the
+# required image variables are only exported by deploy-on-host.sh, not under systemd.
+running_container_id() {
+  local service=$1 output count
+  output=$(docker ps -q --filter "label=com.docker.compose.service=${service}" --filter status=running)
+  count=$(grep -c . <<< "$output" || true)
+  [[ "$count" == 1 ]] || { echo "Expected exactly one running ${service} container, found ${count}" >&2; return 1; }
+  printf '%s\n' "$output"
+}
+postgres_container=$(running_container_id postgres)
+redis_container=$(running_container_id redis)
+# pipefail is on and each dump is a single redirected command, so a failing pg_dump aborts the job.
+docker exec -i "$postgres_container" pg_dump -U traderton -d traderton -Fc > "$temporary_dir/postgres.dump"
+docker exec "$redis_container" redis-cli --rdb /data/backup.rdb > /dev/null
+docker cp "${redis_container}:/data/backup.rdb" "$temporary_dir/redis.rdb" > /dev/null
 
 # Credentials are passed by name only (-e NAME), so they never appear in argv or output.
 aws_cli() {
@@ -31,9 +43,12 @@ prefix=${bucket_and_prefix#*/}
 run_stamp=$(date -u +%Y%m%dT%H%M%SZ)
 destination_key_prefix="${prefix}/${run_stamp}"
 files=(postgres.dump redis.rdb)
+# Reject any empty file before uploading anything.
 for file in "${files[@]}"; do
   local_size=$(wc -c < "$temporary_dir/$file")
   (( local_size > 0 )) || { echo "Backup file $file is empty" >&2; exit 1; }
+done
+for file in "${files[@]}"; do
   aws_cli s3 cp "/data/$file" "s3://${bucket}/${destination_key_prefix}/${file}" --sse AES256 --only-show-errors
 done
 for file in "${files[@]}"; do

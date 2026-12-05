@@ -153,6 +153,13 @@ grep -Fq 'export SITE_IMAGE="$site_image"' deploy-on-host.sh
 grep -Fq 'docker compose --env-file .env pull postgres redis boundary site caddy' deploy-on-host.sh
 grep -Fq 'docker compose --env-file .env up -d site' deploy-on-host.sh
 
+# Backup scripts run under systemd without the image variables deploy-on-host.sh exports,
+# so compose interpolation would fail; they must use plain docker.
+if grep -Eq 'docker[[:space:]]+compose|docker-compose' backup.sh backup-job.sh backup-health.sh backup-alert.sh check-backup-success.sh; then
+  echo 'backup scripts must not call docker compose' >&2
+  exit 1
+fi
+
 private_ip=10.77.1.20
 export POSTGRES_PASSWORD=fixture
 export DATABASE_URL=postgres://traderton:fixture@postgres:5432/traderton
