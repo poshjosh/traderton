@@ -240,5 +240,7 @@ bash scripts/destroy.sh --env staging --var-file staging.tfvars --backend-env-fi
 - Nothing needs to be stopped on the traderton side first. Terraform deletes the VM and its containers with it.
 - The data volume `traderton-<env>-data` (Postgres and Redis) is **deleted permanently**. Take and verify a backup first if you need the data.
 - The script asks you to type the env name and then the volume name. `--yes` skips both and works for staging only. Production needs `--i-understand-this-is-production` and always prompts.
-- The var file must contain `environment = "<env>"`; a mismatched file is refused.
+- The var file must have a top-level `environment = "<env>"` line (not nested or commented); a mismatched file is refused. The script also passes `-var environment=<env>` and ignores `TF_VAR_environment`.
+- The destroy is planned once (`plan -destroy -out`, mode 600) and that exact plan is applied. The script aborts before prompting unless the plan deletes exactly 5 resources, including `traderton-<env>-data`. It warns if `terraform state list` is not empty afterwards.
+- A leftover `zz_destroy_override.tf` (interrupted run) makes both `destroy.sh` and `plan-apply.sh` refuse to run; check no destroy is active, then delete it. An explicit `--backend-env-file` must exist.
 - The Terraform workspace and the S3 state key are kept (empty), and DNS records are not touched. Re-create the environment with `bash plan-apply.sh --env <env>`.

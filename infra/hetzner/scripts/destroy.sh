@@ -12,7 +12,13 @@
 #
 # prevent_destroy: hcloud_volume.data has `prevent_destroy = true` in main.tf.
 # For the duration of the run a temporary override file (zz_destroy_override.tf)
-# sets it to false; a trap removes it on exit. main.tf is never edited.
+# sets it to false; a trap removes it on exit. main.tf is never edited. A
+# leftover override (SIGKILL/power loss) aborts the next run; plan-apply.sh
+# refuses to run while it exists. Delete it by hand after checking.
+#
+# The destroy that runs is the exact plan that was previewed: `plan -destroy
+# -out` (mode 600, under TF_DATA_DIR), checked (5 resources, volume
+# traderton-<env>-data), then `apply <plan>`. The plan file is removed on exit.
 #
 # Usage:
 #   destroy.sh --env <staging|production> [--var-file <path>] [--backend-env-file <path>]
@@ -34,7 +40,7 @@ Destroys a Traderton environment (scoped to its Terraform workspace).
 
 Options:
   --env <name>                        staging or production (REQUIRED, no default).
-  --var-file <path>                   tfvars file (default: <env>.tfvars). Must contain environment = "<env>".
+  --var-file <path>                   tfvars file (default: <env>.tfvars). Must have a top-level (column 0) environment = "<env>" line.
   --backend-env-file <path>           S3 backend env file (default: .env.terraform).
   --yes, --auto-approve               Skip prompts (staging only).
   --i-understand-this-is-production   Required to destroy production.
@@ -47,6 +53,7 @@ EOF
 ENVIRONMENT=""
 VAR_FILE=""
 BACKEND_ENV_FILE="${BACKEND_ENV_FILE:-.env.terraform}"
+BACKEND_ENV_EXPLICIT=false
 AUTO_APPROVE=false
 PROD_ACK=false
 
@@ -68,6 +75,7 @@ while [[ $# -gt 0 ]]; do
       shift 2 ;;
     --backend-env-file)
       BACKEND_ENV_FILE="${2:-}"
+      BACKEND_ENV_EXPLICIT=true
       [[ -n "$BACKEND_ENV_FILE" ]] || { echo 'ERROR: --backend-env-file requires a path' >&2; exit 2; }
       shift 2 ;;
     --yes|--auto-approve) AUTO_APPROVE=true; shift ;;
@@ -98,14 +106,28 @@ fi
 
 cd "$TF_DIR"
 
+# ─── Stale override: refuse to run ───────────────────────────────────────────
+# A leftover zz_destroy_override.tf means prevent_destroy is already lifted.
+OVERRIDE_FILE="${TF_DIR}/zz_destroy_override.tf"
+if [[ -e "$OVERRIDE_FILE" ]]; then
+  echo "ERROR: ${OVERRIDE_FILE} already exists (left by an interrupted destroy, or another run is active)." >&2
+  echo "       It disables prevent_destroy on the data volume. Check no destroy is running, delete it, and re-run." >&2
+  exit 1
+fi
+
 # ─── Var file: must exist and belong to this env ─────────────────────────────
 # Resource addresses are *.staging in every env, so only the var file's
 # `environment` value separates the envs. Check it before touching terraform.
 [[ -n "$VAR_FILE" ]] || VAR_FILE="${ENVIRONMENT}.tfvars"
 [[ "$VAR_FILE" == /* ]] || VAR_FILE="${TF_DIR}/${VAR_FILE}"
 [[ -f "$VAR_FILE" ]] || { echo "ERROR: --var-file '${VAR_FILE}' does not exist." >&2; exit 1; }
-if ! grep -Eq "^[[:space:]]*environment[[:space:]]*=[[:space:]]*\"${ENVIRONMENT}\"[[:space:]]*(#.*)?\$" "$VAR_FILE"; then
-  echo "ERROR: '${VAR_FILE}' does not set environment = \"${ENVIRONMENT}\". Refusing to destroy with a mismatched var file." >&2
+# Only column-0 assignments count (not indented/nested keys, not comments), and
+# none may name another env. This is a sanity check; the real protection is the
+# explicit -var environment=<env> passed to terraform below.
+ENV_LINE_RE='^environment[[:space:]]*='
+ENV_OK_RE="^environment[[:space:]]*=[[:space:]]*\"${ENVIRONMENT}\"[[:space:]]*(#.*)?\$"
+if ! grep -Eq "$ENV_OK_RE" "$VAR_FILE" || grep -E "$ENV_LINE_RE" "$VAR_FILE" | grep -Evq "$ENV_OK_RE"; then
+  echo "ERROR: '${VAR_FILE}' must set a top-level environment = \"${ENVIRONMENT}\" (and no other environment). Refusing to destroy with a mismatched var file." >&2
   exit 1
 fi
 
@@ -113,6 +135,10 @@ command -v terraform >/dev/null 2>&1 || { echo 'ERROR: terraform is required.' >
 
 # ─── Backend env file, then terraform isolation ──────────────────────────────
 [[ "$BACKEND_ENV_FILE" == /* ]] || BACKEND_ENV_FILE="${TF_DIR}/${BACKEND_ENV_FILE}"
+if [[ ! -f "$BACKEND_ENV_FILE" && "$BACKEND_ENV_EXPLICIT" == "true" ]]; then
+  echo "ERROR: --backend-env-file '${BACKEND_ENV_FILE}' does not exist." >&2
+  exit 1
+fi
 if [[ -f "$BACKEND_ENV_FILE" ]]; then
   set -a
   # shellcheck disable=SC1090
@@ -122,7 +148,9 @@ fi
 # After sourcing, so the backend file cannot reintroduce these. An inherited
 # TF_WORKSPACE would also override `workspace select`.
 unset TF_WORKSPACE TF_CLI_ARGS TF_CLI_ARGS_init TF_CLI_ARGS_workspace
-unset TF_CLI_ARGS_plan TF_CLI_ARGS_destroy
+unset TF_CLI_ARGS_plan TF_CLI_ARGS_destroy TF_CLI_ARGS_apply TF_CLI_ARGS_show TF_CLI_ARGS_state
+# An inherited TF_VAR_environment must not pick the env; -var below does.
+unset TF_VAR_environment
 # One data dir per env (see docs/bug-reports/2026/10/08/001-*.md).
 export TF_DATA_DIR=".terraform-envs/${ENVIRONMENT}"
 # Start from "default" so a remembered selection cannot abort init.
@@ -156,16 +184,18 @@ if [[ "$ACTIVE_WS" != "$ENVIRONMENT" ]]; then
 fi
 
 # ─── Lift prevent_destroy on the data volume (temporary override) ────────────
-OVERRIDE_FILE="${TF_DIR}/zz_destroy_override.tf"
-cleanup_override() {
+PLAN_FILE="${TF_DIR}/${TF_DATA_DIR}/destroy.tfplan"
+cleanup() {
+  rm -f "$PLAN_FILE"
   if [[ -f "$OVERRIDE_FILE" ]]; then
     rm -f "$OVERRIDE_FILE"
     echo "==> Removed temporary prevent_destroy override."
   fi
 }
-trap cleanup_override EXIT
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 cat > "$OVERRIDE_FILE" <<'EOF'
 # TEMPORARY — written by scripts/destroy.sh to lift prevent_destroy on the data
@@ -179,11 +209,38 @@ EOF
 echo "==> Wrote temporary prevent_destroy override (auto-removed on exit)."
 terraform init "${INIT_ARGS[@]}" >/dev/null
 
-# ─── Preview ─────────────────────────────────────────────────────────────────
+# ─── Preview: a saved plan, so what runs is what was reviewed ────────────────
 VOLUME_NAME="traderton-${ENVIRONMENT}-data"
+EXPECTED_DESTROY_COUNT=5
+mkdir -p "${TF_DIR}/${TF_DATA_DIR}"
+rm -f "$PLAN_FILE"
 echo ""
-echo "==> [${ENVIRONMENT}] Previewing resources to destroy (expect 5: ssh key, firewall, server, volume ${VOLUME_NAME}, volume attachment)..."
-terraform plan -destroy -input=false -var-file="$VAR_FILE"
+echo "==> [${ENVIRONMENT}] Previewing resources to destroy (expect ${EXPECTED_DESTROY_COUNT}: ssh key, firewall, server, volume ${VOLUME_NAME}, volume attachment)..."
+(umask 077; terraform plan -destroy -input=false -var-file="$VAR_FILE" -var "environment=${ENVIRONMENT}" -out="$PLAN_FILE")
+chmod 600 "$PLAN_FILE"
+
+plan_matches_expectation() {
+  local shown
+  if command -v jq >/dev/null 2>&1; then
+    shown="$(terraform show -json "$PLAN_FILE")" || return 1
+    jq -e --arg vol "$VOLUME_NAME" --argjson n "$EXPECTED_DESTROY_COUNT" '
+      [.resource_changes[]? | select(.mode == "managed" and .change.actions != ["no-op"])] as $c
+      | ($c | length) == $n
+        and all($c[]; .change.actions == ["delete"])
+        and ([$c[] | select(.type == "hcloud_volume")] | length) == 1
+        and any($c[]; .type == "hcloud_volume" and .change.before.name == $vol)
+    ' >/dev/null <<<"$shown"
+  else
+    shown="$(terraform show -no-color "$PLAN_FILE")" || return 1
+    grep -Eq "^Plan: 0 to add, 0 to change, ${EXPECTED_DESTROY_COUNT} to destroy\." <<<"$shown" \
+      && grep -Eq "name[[:space:]]*=[[:space:]]*\"${VOLUME_NAME}\"[[:space:]]*->[[:space:]]*null" <<<"$shown"
+  fi
+}
+if ! plan_matches_expectation; then
+  echo "ERROR: the destroy plan is not the expected one (exactly ${EXPECTED_DESTROY_COUNT} resources, all deletions, including volume '${VOLUME_NAME}')." >&2
+  echo "       Wrong state, workspace or Hetzner project? Nothing was destroyed." >&2
+  exit 1
+fi
 
 echo ""
 printf '\033[1m'
@@ -211,8 +268,21 @@ fi
 
 # ─── Destroy ─────────────────────────────────────────────────────────────────
 echo ""
-echo "==> [${ENVIRONMENT}] Running terraform destroy..."
-terraform destroy -input=false -auto-approve -var-file="$VAR_FILE"
+echo "==> [${ENVIRONMENT}] Applying the reviewed destroy plan..."
+terraform apply -input=false "$PLAN_FILE"
+
+# Anything still in state after a "successful" destroy (e.g. wrong Hetzner token
+# dropping resources on refresh) may be running orphaned.
+if remaining="$(terraform state list)"; then
+  if [[ -n "$remaining" ]]; then
+    printf '\033[1;31m'
+    echo "WARNING: resources remain in state after destroy:"
+    echo "$remaining"
+    printf '\033[0m'
+  fi
+else
+  echo "WARNING: could not run 'terraform state list' to confirm the state is empty." >&2
+fi
 
 echo ""
 echo "========================================"

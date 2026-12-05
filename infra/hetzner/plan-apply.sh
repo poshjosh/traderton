@@ -50,6 +50,13 @@ done
 
 [[ "$ENVIRONMENT" =~ ^[a-z0-9_-]+$ ]] || { echo 'Invalid environment name' >&2; exit 2; }
 
+# A leftover destroy override disables prevent_destroy on the data volume.
+if [[ -e "${PWD}/zz_destroy_override.tf" ]]; then
+  echo "ERROR: ${PWD}/zz_destroy_override.tf exists (left by an interrupted scripts/destroy.sh)." >&2
+  echo "       It disables prevent_destroy on the data volume. Delete it, then re-run." >&2
+  exit 1
+fi
+
 if [[ -z "$VAR_FILE" ]]; then
   VAR_FILE="${PWD}/${ENVIRONMENT}.tfvars"
 fi

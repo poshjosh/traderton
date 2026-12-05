@@ -127,6 +127,15 @@ if grep -Fq 'workspace new' scripts/destroy.sh; then
 fi
 grep -Fq 'prevent_destroy = false' scripts/destroy.sh
 grep -Fq -- '--i-understand-this-is-production' scripts/destroy.sh
+grep -Fq -- '-var "environment=${ENVIRONMENT}"' scripts/destroy.sh
+grep -Fq -- '-out="$PLAN_FILE"' scripts/destroy.sh
+grep -Fq 'terraform apply -input=false "$PLAN_FILE"' scripts/destroy.sh
+grep -Fq "trap 'exit 129' HUP" scripts/destroy.sh
+if grep -Eq '^[[:space:]]*terraform destroy' scripts/destroy.sh; then
+  echo 'destroy.sh must apply the reviewed plan, not run terraform destroy' >&2
+  exit 1
+fi
+grep -Fq 'zz_destroy_override.tf' plan-apply.sh
 
 # deploy-on-host.sh must wire the public site image + service alongside the
 # boundary (same SHA-tag model, pulled and brought up, caddy depends on it).
