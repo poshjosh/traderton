@@ -8,3 +8,4 @@ export * from './price-candle.js';
 export * from './presets.js';
 export * from './wake.js';
 export * from './risk-overrides.js';
+export * from './mechanical-params.js';

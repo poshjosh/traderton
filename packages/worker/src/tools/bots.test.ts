@@ -4,6 +4,9 @@ import { AGENT_MESSAGE_TYPES } from '@traderton/domain';
 import { FillRepository, PositionRepository, PgJournal, DecisionRepository, DecisionFailureRepository, ConsumerNotificationRepository } from '@traderton/db';
 import { botManagementTools } from './bots.js';
 
+/** Minimal valid mechanical params (stopLossPct / takeProfitPct / positionSize are required). */
+const MECH_PARAMS = { stopLossPct: 3, takeProfitPct: 8, positionSize: '5' };
+
 const createBotTool = botManagementTools.find((t) => t.name === 'create_bot')!;
 const adjustBotConfigTool = botManagementTools.find((t) => t.name === 'adjust_bot_config')!;
 const listOwnerBotsTool = botManagementTools.find((t) => t.name === 'list_owner_bots')!;
@@ -81,7 +84,7 @@ function makeBotRecord(overrides: Partial<{
 describe('create_bot — returns the synchronous botId (A1)', () => {
   const validConfig = {
     symbol: 'BTC-USDC',
-    strategy: { type: 'momentum', decisionMode: 'mechanical' },
+    strategy: { type: 'momentum', decisionMode: 'mechanical', params: MECH_PARAMS },
     execution: { mode: 'paper' },
   };
 
@@ -146,10 +149,9 @@ describe('create_bot — returns the synchronous botId (A1)', () => {
 
 describe('create_bot / adjust_bot_config — risk parameters use the strict BotRiskSchema', () => {
   const createBotTool = botManagementTools.find((t) => t.name === 'create_bot')!;
-  const adjustBotConfigTool = botManagementTools.find((t) => t.name === 'adjust_bot_config')!;
   const validConfig = {
     symbol: 'BTC-USDC',
-    strategy: { type: 'momentum', decisionMode: 'mechanical' },
+    strategy: { type: 'momentum', decisionMode: 'mechanical', params: MECH_PARAMS },
     execution: { mode: 'paper' },
   };
   const unknownRiskKeys = { maxPositionSizeUsd: 100, stopLossBps: 50, takeProfitBps: 100 };
@@ -2314,7 +2316,7 @@ describe('get_owner_bot_reconciliation_events — owner-scoped reconciliation re
 describe('instantiate_bot — stopped-create contract', () => {
   const validConfig = {
     symbol: 'BTC-USDC',
-    strategy: { type: 'momentum', decisionMode: 'mechanical' },
+    strategy: { type: 'momentum', decisionMode: 'mechanical', params: MECH_PARAMS },
     execution: { mode: 'paper' },
     venue: 'hyperliquid',
     venueType: 'orderbook',
@@ -2420,7 +2422,7 @@ describe('instantiate_bot — stopped-create contract', () => {
     const ctx = makeInstantiateCtx(insertStoppedBot);
     const swapConfig = {
       symbol: 'ETH/USDC',
-      strategy: { type: 'momentum', decisionMode: 'mechanical' },
+      strategy: { type: 'momentum', decisionMode: 'mechanical', params: MECH_PARAMS },
       execution: { mode: 'paper' },
       venue: 'jupiter',
       venueType: 'swap',
@@ -2486,7 +2488,7 @@ describe('instantiate_bot — stopped-create contract', () => {
     // A raw-address symbol passes the slash split but trips the address check.
     const swapConfig = {
       symbol: '0x1111111111111111111111111111111111111111/USDC',
-      strategy: { type: 'momentum', decisionMode: 'mechanical' },
+      strategy: { type: 'momentum', decisionMode: 'mechanical', params: MECH_PARAMS },
       execution: { mode: 'shadow' },
       venue: 'jupiter',
       venueType: 'swap',

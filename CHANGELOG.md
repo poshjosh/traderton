@@ -5,9 +5,14 @@ All notable changes to this project will be documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## 0.4.0-2026.12.11
 ### Added
 - **Nightly Postgres/Redis backups to AWS S3 for every environment, created by Terraform.** `main.tf` provisions the bucket `traderton-<env>-backups` (private, versioned, SSE-S3, TLS-only policy, lifecycle retention, `prevent_destroy`) and a backup-only IAM user, gated by `backup_bucket_enabled` (true for production, false in `staging.tfvars`). `scripts/deploy.sh` generates `.env.backup.<env>` from the Terraform outputs. Backup units are `@ENV@` templates rendered per env by `deploy-on-host.sh` (previously hard-coded to staging, so production never had a working backup; restic is no longer used). Restore: `infra/hetzner/docs/restore-backup.md`. See `docs/bug-reports/2026/12/05/001-backup-units-hard-coded-to-staging.md`.
 - **`infra/hetzner/scripts/destroy.sh`** tears down one environment (explicit `--env`, typed confirmations, exact-plan apply, refuses plans that contain the backup bucket). Staging was destroyed with it on 2026-12-05; production is the only provisioned environment.
+
+### Changed
+- **Mechanical strategy params are a strict, published contract.** `MechanicalParamsSchema` (with the indicator and sentiment sub-schemas) moved from `packages/domain/src/config/schema.ts` into `@poshjosh/contracts`, which re-exports it. Domain keeps a re-export so existing imports still work. `stopLossPct`, `takeProfitPct` and `positionSize` are required, and unknown keys are rejected rather than stripped. `intervalMs` is DCA-only and is no longer a mechanical param. The `create_bot` and `adjust_bot_config` strategy params in `tool-schemas.ts` now advertise the real runtime keys instead of the removed `lookbackPeriod`/`signalThreshold`, and their versions are bumped to `1.1.0`. A test parses each advertised example through `MechanicalParamsSchema`. Contracts version is unchanged; a publish is needed before consumers outside this repo see the move.
 
 ## 0.3.3-2026.12.05
 

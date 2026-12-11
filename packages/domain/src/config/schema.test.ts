@@ -12,9 +12,11 @@ import {
   AppConfigSchema,
 } from './schema.js';
 
+const VALID_MECHANICAL_PARAMS = { stopLossPct: 3, takeProfitPct: 8, positionSize: '5' };
+
 describe('BotConfigSchema', () => {
   const validBase = {
-    strategy: { type: 'momentum', decisionMode: 'mechanical' },
+    strategy: { type: 'momentum', decisionMode: 'mechanical', params: VALID_MECHANICAL_PARAMS },
     venue: 'hyperliquid',
     symbol: 'SOL/USDC',
   };
@@ -59,7 +61,7 @@ describe('BotConfigSchema', () => {
 
   it('accepts config without venue and venueType (stamped by broker)', () => {
     const result = BotConfigSchema.safeParse({
-      strategy: { type: 'momentum', decisionMode: 'mechanical' },
+      strategy: { type: 'momentum', decisionMode: 'mechanical', params: VALID_MECHANICAL_PARAMS },
       symbol: 'SOL/USDC',
     });
     expect(result.success).toBe(true);

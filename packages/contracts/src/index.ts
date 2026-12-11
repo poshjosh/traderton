@@ -16,6 +16,7 @@ export * from './trading/pricing-identity.js';
 export * from './trading/scanner-identity.js';
 export * from './trading/price-candle.js';
 export * from './trading/presets.js';
+export * from './trading/mechanical-params.js';
 
 // Wake envelope (C1.4)
 export * from './trading/wake.js';

@@ -36,7 +36,7 @@ const ACTOR_ID = 'agent-1';
 function validBotConfig(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     symbol: 'BTC',
-    strategy: { type: 'momentum', decisionMode: 'mechanical' },
+    strategy: { type: 'momentum', decisionMode: 'mechanical', params: { stopLossPct: 3, takeProfitPct: 8, positionSize: '5' } },
     execution: { mode: 'paper' },
     ...overrides,
   };

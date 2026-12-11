@@ -86,6 +86,10 @@ export interface BotStatusArgs {
   status: 'stopped' | 'crashed';
   /** e.g. 'bot_halted_error_limit' | 'runtime_crash' | 'start_failed'. */
   reason: string;
+  /** Halt cause code (e.g. 'strategy.config_invalid'); present for error-limit halts. */
+  errorCode?: string;
+  /** Human-readable halt cause, including the failing field path where known. */
+  errorMessage?: string;
   /** The creator's bots `{ id, status }` at emit time. */
   managedBots: Array<{ id: string; status: string }>;
 }
@@ -167,13 +171,13 @@ export function createConsumerNotifier(
       });
     },
 
-    botStatus({ ownerId, agentId, botId, status, reason, managedBots }) {
+    botStatus({ ownerId, agentId, botId, status, reason, errorCode, errorMessage, managedBots }) {
       return appendBestEffort({
         type: 'bot_status',
         ownerId,
         agentId,
         botId,
-        payload: { status, reason, managedBots },
+        payload: { status, reason, ...(errorCode ? { errorCode } : {}), ...(errorMessage ? { errorMessage } : {}), managedBots },
       });
     },
 

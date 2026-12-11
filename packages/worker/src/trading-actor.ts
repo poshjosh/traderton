@@ -67,6 +67,12 @@ export interface StreamConfig {
   maxReconnectAttempts: number;
 }
 
+/** Why a bot was halted by the strategy circuit breaker; surfaced to the agent. */
+export interface BotHaltDetail {
+  code: string;
+  message: string;
+}
+
 export interface TradingActorDeps {
   strategy: Strategy;
   journal: Journal;
@@ -153,7 +159,7 @@ export interface TradingActorDeps {
   /** Consecutive strategy.llm_provider_error errors before auto-stop (from operator config) */
   botLlmProviderErrorHaltThreshold?: number;
   /** Callback invoked when bot is halted due to exceeding strategy error thresholds */
-  onHalted?: (botId: string) => Promise<void>;
+  onHalted?: (botId: string, detail: BotHaltDetail) => Promise<void>;
   /** Callback invoked alongside journal.append for events the agent's circuit breaker should track. */
   onJournalEvent?: (event: { type: string; payload?: Record<string, unknown> }) => void;
 }
@@ -1764,7 +1770,7 @@ export class TradingActor implements InstanceActor, ExecutionActor {
 
           await this.stop();
           if (this.deps.onHalted) {
-            await this.deps.onHalted(this.botId);
+            await this.deps.onHalted(this.botId, { code: errorCode, message: evalResult.error.message });
           }
           return;
         }

@@ -82,7 +82,11 @@ function meta(overrides: Partial<EnvelopeMeta> = {}): EnvelopeMeta {
 function paperBotConfig(): Record<string, unknown> {
   return {
     symbol: 'BTC-USDC',
-    strategy: { type: 'momentum', decisionMode: 'mechanical' },
+    strategy: {
+      type: 'momentum',
+      decisionMode: 'mechanical',
+      params: { positionSize: '100', stopLossPct: 5, takeProfitPct: 10 },
+    },
     execution: { mode: 'paper' },
   };
 }

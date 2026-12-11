@@ -55,7 +55,7 @@ import {
   type InstanceLoader,
   type WorkerRuntimeConfig,
 } from '../runtime.js';
-import { TradingActor, type TradingActorDeps } from '../trading-actor.js';
+import { TradingActor, type TradingActorDeps, type BotHaltDetail } from '../trading-actor.js';
 import { VenueAdapterFactory, CredentialResolutionError } from '../venue-adapter-factory.js';
 import { createSwapTokenSafetyAdapter } from '../token-safety-adapter.js';
 import { resolveSwapTokenData, type CanonicalResolver, type DexScreenerProvider } from '../swap-token-resolver.js';
@@ -861,7 +861,7 @@ export function createTradingRuntime(ports: TradingRuntimePorts): TradingRuntime
       // runtime.actors and release the lease — so the halted bot is not reclaimed.
       // stop() is idempotent (guarded by its `running` flag), so the already-
       // stopped actor is not harmed by this shared cleanup path.
-      onHalted: async (instanceId: string) => {
+      onHalted: async (instanceId: string, detail: BotHaltDetail) => {
         try {
           await botRepo.markBotStopped(instanceId);
         } catch (statusErr) {
@@ -869,7 +869,8 @@ export function createTradingRuntime(ports: TradingRuntimePorts): TradingRuntime
         }
         // E3-T T4: emit a bot_status 'stopped' notification (vocabulary row
         // reason 'bot_halted_error_limit' — a halt is the error-limit circuit
-        // breaker tripping). Best-effort, same contract as onCrashed above.
+        // breaker tripping). Carries the halt code and message so the agent
+        // can act on the failure. Best-effort, same contract as onCrashed above.
         if (ownerId) {
           await consumerNotifier.botStatus({
             ownerId,
@@ -877,6 +878,8 @@ export function createTradingRuntime(ports: TradingRuntimePorts): TradingRuntime
             botId: instanceId,
             status: 'stopped',
             reason: 'bot_halted_error_limit',
+            errorCode: detail.code,
+            errorMessage: detail.message,
             managedBots: await loadManagedBots(),
           });
         } else {

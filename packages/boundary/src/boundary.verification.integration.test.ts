@@ -111,7 +111,11 @@ function validEnvelope(overrides: Partial<Envelope> = {}): Envelope {
 function paperBotConfig(): Record<string, unknown> {
   return {
     symbol: 'BTC-USDC',
-    strategy: { type: 'momentum', decisionMode: 'mechanical' },
+    strategy: {
+      type: 'momentum',
+      decisionMode: 'mechanical',
+      params: { positionSize: '100', stopLossPct: 5, takeProfitPct: 10 },
+    },
     execution: { mode: 'paper' },
   };
 }
@@ -403,7 +407,11 @@ describe.skipIf(SKIP)('boundary 005 required verification (integration)', () => 
           venueAccountId: VENUE_ACCOUNT_ID,
           config: {
             symbol: 'BTC-USDC',
-            strategy: { type: 'momentum', decisionMode: 'mechanical' },
+            strategy: {
+              type: 'momentum',
+              decisionMode: 'mechanical',
+              params: { positionSize: '100', stopLossPct: 5, takeProfitPct: 10 },
+            },
             execution: { mode: 'paper' },
             venue: 'hyperliquid',
             venueType: 'orderbook',

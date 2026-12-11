@@ -553,7 +553,7 @@ describe('bot-failure callbacks write status (Wave E E2 Step 3)', () => {
 
     await actorFactoryOf(trading.runtime)('bot-halt', paperBotConfig());
     expect(capturedActorDeps?.onHalted).toBeDefined();
-    await capturedActorDeps!.onHalted!('bot-halt');
+    await capturedActorDeps!.onHalted!('bot-halt', { code: 'strategy.config_invalid', message: 'params.stopLossPct: Required' });
 
     expect(markStopped).toHaveBeenCalledWith('bot-halt');
     // Same runtime cleanup as a crash: drop from runtime.actors + release lease.
@@ -659,7 +659,7 @@ describe('bot actor events route to the consumer outbox (Wave E E3-T T4)', () =>
 
     await actorFactoryOf(trading.runtime)('bot-journal', agentBotConfig());
     expect(capturedActorDeps?.onHalted).toBeDefined();
-    await capturedActorDeps!.onHalted!('bot-journal');
+    await capturedActorDeps!.onHalted!('bot-journal', { code: 'strategy.config_invalid', message: 'params.stopLossPct: Required' });
 
     const status = appended.find((e) => e.type === 'bot_status');
     expect(status).toBeDefined();
@@ -668,6 +668,8 @@ describe('bot actor events route to the consumer outbox (Wave E E3-T T4)', () =>
     expect(status!.payload).toMatchObject({
       status: 'stopped',
       reason: 'bot_halted_error_limit',
+      errorCode: 'strategy.config_invalid',
+      errorMessage: 'params.stopLossPct: Required',
       managedBots: [
         { id: 'bot-journal', status: 'crashed' },
         { id: 'bot-sibling', status: 'running' },
@@ -702,7 +704,7 @@ describe('bot actor events route to the consumer outbox (Wave E E3-T T4)', () =>
     await Promise.resolve();
 
     // A status event: user bot → agentId null AND managedBots empty (agent-only).
-    await capturedActorDeps!.onHalted!('bot-user');
+    await capturedActorDeps!.onHalted!('bot-user', { code: 'strategy.config_invalid', message: 'params.stopLossPct: Required' });
 
     const journal = appended.find((e) => e.type === 'journal_event');
     expect(journal).toBeDefined();

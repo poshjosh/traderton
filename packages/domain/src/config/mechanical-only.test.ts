@@ -17,11 +17,33 @@ describe('mechanical-only bot boundary (S-1)', () => {
   const validBase = {
     symbol: 'SOL/USDC',
   };
+  const validParams = { stopLossPct: 3, takeProfitPct: 8, positionSize: '5' };
 
   describe('MechanicalStrategySchema', () => {
     it('accepts mechanical decisionMode', () => {
-      const result = MechanicalStrategySchema.safeParse({ type: 'momentum', decisionMode: 'mechanical' });
+      const result = MechanicalStrategySchema.safeParse({ type: 'momentum', decisionMode: 'mechanical', params: validParams });
       expect(result.success).toBe(true);
+    });
+
+    it('rejects a mechanical strategy missing required params, with the failing path', () => {
+      const result = MechanicalStrategySchema.safeParse({ type: 'momentum', decisionMode: 'mechanical' });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        const paths = result.error.issues.map((i) => i.path.join('.'));
+        expect(paths).toEqual(expect.arrayContaining(['params.stopLossPct', 'params.positionSize']));
+      }
+    });
+
+    it('rejects unrecognised mechanical params keys instead of silently stripping them', () => {
+      const result = MechanicalStrategySchema.safeParse({
+        type: 'momentum',
+        decisionMode: 'mechanical',
+        params: { ...validParams, emaFast: 9, rsiPeriod: 14 },
+      });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues.map((i) => i.message).join(' ')).toMatch(/emaFast/);
+      }
     });
 
     it('accepts dca without decisionMode (timer-driven)', () => {
@@ -49,12 +71,12 @@ describe('mechanical-only bot boundary (S-1)', () => {
     it('accepts a mechanical bot config', () => {
       const result = BotConfigSchema.safeParse({
         ...validBase,
-        strategy: { type: 'momentum', decisionMode: 'mechanical' },
+        strategy: { type: 'momentum', decisionMode: 'mechanical', params: validParams },
       });
       expect(result.success).toBe(true);
     });
 
-    it('accepts a dca bot config', () => {
+    it('accepts a DCA bot config', () => {
       const result = BotConfigSchema.safeParse({
         ...validBase,
         strategy: { type: 'dca' },
